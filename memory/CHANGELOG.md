@@ -435,3 +435,6 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 - Cleanup: coleção 11→0; overview de volta a null-safe.
 
 ### NÃO implementado (fora do escopo): Sprint Exposure, PDF, gráficos/métricas extras, classificação por-atleta (só por sessão).
+
+## Dez/2026 - Versionamento iOS
+- Mantido appVersionSource: local + autoIncrement: true (production). Base 1.1.6 / build 116; EAS incrementa o build automaticamente a cada build de produção, usuário pode ajustar manualmente.

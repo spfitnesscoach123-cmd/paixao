@@ -17,7 +17,7 @@ import random
 import string
 
 # Use the public backend URL for testing
-BASE_URL = os.environ.get('EXPO_PUBLIC_BACKEND_URL', 'https://tooltip-uifix.preview.emergentagent.com')
+BASE_URL = os.environ.get('EXPO_PUBLIC_BACKEND_URL', 'https://speed-metabolic--5d9u0znq.preview.emergentagent.com')
 
 # Test credentials
 TEST_EMAIL = "contato@loadmanagerpro.com.br"
