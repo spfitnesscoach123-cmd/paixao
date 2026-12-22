@@ -456,3 +456,8 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 ## Dez/2026 - Prompt 3 (webhook RevenueCat) — SÓ NO PREVIEW
 - verify_revenuecat_webhook fail-closed, lê REVENUECAT_WEBHOOK_SECRET a cada pedido, hmac.compare_digest; handler sempre exige autorização (401).
 - Pendências: trial padrão + compra via webhook -> /subscription/current pode mostrar trial (Prompt 4); variável REVENUECAT_WEBHOOK_SECRET lida no topo do módulo e no config sem uso; corpo inválido sem autorização dá 422 antes de 401; server_original_backup.py (morto) tem código antigo do webhook.
+
+## Dez/2026 - Prompt 4 (assinaturas) — SÓ NO PREVIEW — NÃO FECHADO
+- Removidas POST /subscription/subscribe e /subscription/restore; /subscription/current não cria mais trial (status expired, mesmo formato).
+- subscription.tsx: na web, assinar/restaurar mostra mensagem da App Store.
+- FALHA T5: na web o paywall (components/SubscriptionGuard.tsx) cobre /subscription e seus botões falham sem aviso. Arquivo fora da lista; aguardando decisão do dono.

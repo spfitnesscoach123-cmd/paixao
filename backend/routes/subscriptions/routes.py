@@ -95,19 +95,9 @@ async def get_current_subscription(
     athlete_count = await db.athletes.count_documents({"coach_id": user_id})
     
     if not subscription:
-        # Create default trial subscription
-        trial_end = datetime.utcnow() + timedelta(days=7)
-        new_subscription = {
-            "user_id": user_id,
-            "plan": "free_trial",
-            "status": "trial",
-            "start_date": datetime.utcnow(),
-            "trial_end_date": trial_end,
-            "current_period_end": trial_end,
-            "created_at": datetime.utcnow(),
-        }
-        await db.subscriptions.insert_one(new_subscription)
-        subscription = new_subscription
+        # No confirmed purchase: the server never creates a trial by itself
+        # (the 7-day trial only comes from the App Store via RevenueCat)
+        subscription = {"plan": "free_trial", "status": "expired"}
     
     plan = subscription.get("plan", "free_trial")
     plan_limits = PLAN_LIMITS.get(plan, PLAN_LIMITS["free_trial"])
@@ -162,49 +152,8 @@ async def get_current_subscription(
         limits_reached=limits_reached
     )
 
-@router.post("/subscription/subscribe")
-async def subscribe_to_plan(
-    subscription_data: SubscriptionCreate,
-    current_user: dict = Depends(get_current_user)
-):
-    """Subscribe to a plan (simulated - no real payment)"""
-    user_id = current_user["_id"]
-    plan = subscription_data.plan.value
-    
-    if plan not in PLAN_LIMITS:
-        raise HTTPException(status_code=400, detail="Invalid plan")
-    
-    plan_limits = PLAN_LIMITS[plan]
-    
-    # Cancel any existing subscription
-    await db.subscriptions.update_many(
-        {"user_id": user_id, "status": {"$in": ["active", "trial"]}},
-        {"$set": {"status": "cancelled", "cancelled_at": datetime.utcnow()}}
-    )
-    
-    # Create new subscription
-    trial_end = datetime.utcnow() + timedelta(days=plan_limits.get("trial_days", 7))
-    period_end = datetime.utcnow() + timedelta(days=30)  # Monthly billing
-    
-    new_subscription = {
-        "user_id": user_id,
-        "plan": plan,
-        "status": "trial",  # Start with trial
-        "start_date": datetime.utcnow(),
-        "trial_end_date": trial_end,
-        "current_period_end": period_end,
-        "created_at": datetime.utcnow(),
-    }
-    
-    result = await db.subscriptions.insert_one(new_subscription)
-    
-    return {
-        "message": "Subscription created successfully",
-        "subscription_id": str(result.inserted_id),
-        "plan": plan,
-        "trial_end_date": trial_end.strftime("%Y-%m-%d"),
-        "status": "trial"
-    }
+# POST /subscription/subscribe was removed: it created plans without a confirmed purchase.
+# A subscription is only created by a confirmed RevenueCat event (webhook).
 
 @router.post("/subscription/cancel")
 async def cancel_subscription(current_user: dict = Depends(get_current_user)):
@@ -221,40 +170,8 @@ async def cancel_subscription(current_user: dict = Depends(get_current_user)):
     
     return {"message": "Subscription cancelled successfully"}
 
-@router.post("/subscription/restore")
-async def restore_subscription(current_user: dict = Depends(get_current_user)):
-    """Restore a previously cancelled subscription (simulates App Store/Google Play restore)"""
-    user_id = current_user["_id"]
-    
-    # Find any cancelled subscription for this user
-    cancelled_sub = await db.subscriptions.find_one({
-        "user_id": user_id,
-        "status": "cancelled"
-    }, sort=[("cancelled_at", -1)])  # Get most recently cancelled
-    
-    if not cancelled_sub:
-        raise HTTPException(status_code=404, detail="No previous subscription found to restore")
-    
-    # Reactivate the subscription
-    # In a real app, this would verify with App Store/Google Play
-    new_period_end = datetime.utcnow() + timedelta(days=30)
-    
-    result = await db.subscriptions.update_one(
-        {"_id": cancelled_sub["_id"]},
-        {
-            "$set": {
-                "status": "active",
-                "cancelled_at": None,
-                "current_period_end": new_period_end,
-                "restored_at": datetime.utcnow()
-            }
-        }
-    )
-    
-    if result.modified_count == 0:
-        raise HTTPException(status_code=500, detail="Failed to restore subscription")
-    
-    return {"message": "Subscription restored successfully", "plan": cancelled_sub.get("plan", "pro")}
+# POST /subscription/restore was removed: it reactivated plans without checking the store.
+# Restoring is done in the app through RevenueCat (Apple confirms the active purchase).
 
 @router.get("/subscription/check-feature/{feature}")
 async def check_feature_access(

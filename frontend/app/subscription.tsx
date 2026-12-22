@@ -15,6 +15,7 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -178,7 +179,20 @@ export default function Subscription() {
   // HANDLERS
   // ============================================
 
+  // Web: purchases and restores only happen in the iPhone app (App Store via RevenueCat)
+  const showWebOnlyMessage = () => {
+    window.alert(
+      locale === 'pt'
+        ? 'Assinaturas só podem ser feitas ou restauradas no app para iPhone, pela App Store.'
+        : 'Subscriptions can only be purchased or restored in the iPhone app, through the App Store.'
+    );
+  };
+
   const handleStartTrial = async () => {
+    if (Platform.OS === 'web') {
+      showWebOnlyMessage();
+      return;
+    }
     setIsProcessing(true);
     
     try {
@@ -211,6 +225,10 @@ export default function Subscription() {
   };
 
   const handleRestorePurchases = async () => {
+    if (Platform.OS === 'web') {
+      showWebOnlyMessage();
+      return;
+    }
     setIsProcessing(true);
     
     try {

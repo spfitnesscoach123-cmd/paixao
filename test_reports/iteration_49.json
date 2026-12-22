@@ -1,0 +1,40 @@
+{
+  "summary": "PROMPT 4 (assinatura só com compra confirmada). Backend: 11/11 testes passaram (tests/test_subscription_p4.py). Os botões web de subscription.tsx mostram a mensagem quando o handler é acionado, mas um usuário real não consegue tocar neles: o paywall (SubscriptionGuard/TrialRequiredModal) cobre a tela /subscription, e os botões do próprio paywall não mostram a mensagem da App Store (falham sem nenhum aviso). Nenhum arquivo da aplicação nem o .env foi modificado. Admin intocado. Resultado: T1 PASS, T2 PASS, T3 PASS, T4 PASS, T5 PARCIAL/FAIL, T6 PASS, T7 PENDENTE.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "SubscriptionGuard -> TrialRequiredModal (paywall web)", "issue": "No web, usuário normal verificado (role coach, sem assinatura) vê o paywall em todas as telas, inclusive em /subscription. 'Start Free Trial' e 'Restore Purchases' do paywall chamam startTrial/restorePurchases do RevenueCatContext, sem guard Platform.OS === 'web'. Console: '[RevenueCat] ... There is no singleton instance'. O Alert.alert do RN-web não faz nada, então nenhum diálogo aparece e o usuário fica sem retorno. A mensagem 'Assinaturas só podem ser feitas ou restauradas no app para iPhone...' nunca aparece ali. Referência: /app/frontend/components/SubscriptionGuard.tsx:60-123.", "testID": "trial-modal-start-btn / trial-modal-restore-btn", "priority": "HIGH"},
+      {"component": "subscription.tsx botões CTA", "issue": "Tocar de verdade em 'Start 7-Day Free Trial' em /subscription dá timeout no Playwright: o overlay do paywall intercepta o toque. O handler funciona (clique via DOM mostra o window.alert com a mensagem EN correta), mas o usuário web não chega a esses botões.", "testID": "start-trial-btn / restore-purchases-btn", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": [
+      {"component": "data-testid em TouchableOpacity", "issue": "subscription.tsx:456,481 e SubscriptionModals.tsx:162,187,375,400 usam a prop data-testid. O RN-web não a envia para o DOM: 0 elementos [data-testid] na tela /subscription. Deve ser usado testID=, como em login.tsx. Referência: /app/frontend/app/subscription.tsx:456"}
+    ]
+  },
+  "checks": {
+    "T1": "PASS. Usuário TEST_P4 verificado (code_hash bcrypt('123456') + confirm-email 200). POST /api/subscription/subscribe com {plan:pro|essencial|free_trial|enterprise|{}}, com e sem auth -> 404 {detail: Not Found}. POST /api/subscription/restore (sem body, {}, {plan:pro}) -> 404. Nenhum doc em db.subscriptions para o usuário. Doc 'cancelled' semeado: depois de 2x restore e 2x subscribe, segue idêntico (status cancelled). openapi.json não tem as 2 rotas.",
+    "T2": "PASS. Usuário novo: GET /subscription/current 3x -> 200 plan=free_trial status=expired, days_remaining=null, mesmo shape. Contagem em db.subscriptions do usuário: 0 antes e 0 depois. check-feature -> {has_access:false, reason:no_subscription}. Usuário com doc cancelled -> /current expired, doc intacto. Sem auth -> 401/403.",
+    "T3": "PASS. API: login admin 200 sem device; /auth/me, /athletes (lista), /subscription/current, /subscription/plans e /auth/devices -> 200. registered_devices e assinaturas do admin inalterados. Web: login -> /athletes, Operations Hub e tabs visíveis. /team, /periodization, /profile e /subscription sem paywall; /subscription mostra 'PRO ACTIVE'. O login web adicionou 1 device ao admin, que foi removido pelo device_id exato. Assinaturas do admin: 1 antes, 1 depois.",
+    "T4": "PASS. Grep no backend (sem tests/ e server_original_backup.py): o único upsert em subscriptions está em handle_initial_purchase (routes.py:437), atrás de verify_revenuecat_webhook fail-closed. Não há insert_one em subscriptions nem criação de status 'trial'. Os outros update_one só marcam expired/cancelled ou mudam docs revenuecat via webhook. Webhook sem segredo (variantes: sem header, '', 'Bearer ', 'Bearer x', 'random') -> 401 na URL pública e em 127.0.0.1:8001. Nenhum webhook_event gravado. Grep no frontend: nenhuma chamada a /subscription/subscribe ou /subscription/restore.",
+    "T5": "PARCIAL/FAIL. Handlers de subscription.tsx: PASS. Clique via DOM em 'Start 7-Day Free Trial' e 'Restore Purchases' -> window.alert 'Subscriptions can only be purchased or restored in the iPhone app, through the App Store.' (locale EN). A string PT foi conferida no código. Sem crash e sem pageerror. Fluxo real do usuário: FAIL. O paywall cobre /subscription, o toque real nos botões da tela é bloqueado, e os botões do paywall não mostram diálogo (erro do RevenueCat no console).",
+    "T6": "PASS. register -> /athletes 403 -> code 123456 -> confirm-email 200 (email_verified=true) -> /athletes 200, sem assinatura criada. Webhook sem auth -> 401.",
+    "T7": "PENDENTE (não tentado, conforme pedido): compra sandbox, cancelamento/expiração, restore com compra ativa, trial Apple uma vez."
+  },
+  "test_report_links": ["/app/backend/tests/test_subscription_p4.py", "/app/backend/tests/qa_p4_ui_user.py", "/app/test_reports/pytest/pytest_it49_p4.xml"],
+  "action_items": [
+    "HIGH: em components/SubscriptionGuard.tsx handleStartTrial/handleRestorePurchases (ou no TrialRequiredModal), aplicar o mesmo guard Platform.OS === 'web' -> window.alert com a mensagem da App Store. Hoje o paywall web falha sem aviso e cobre a tela /subscription.",
+    "Trocar data-testid por testID nos TouchableOpacity de subscription.tsx e SubscriptionModals.tsx.",
+    "Opcional: tests/test_subscription.py antigo ainda testa /subscription/subscribe e /restore removidos; atualizar ou remover esses casos."
+  ],
+  "critical_code_review_comments": [
+    "routes.py: as rotas removidas devolvem 404 e /current não insere nada. A atualização para 'expired' em /current (linha 121) só roda em doc trial já existente, não cria nada.",
+    "No RN-web, Alert.alert não faz nada: todo feedback do SubscriptionGuard fica invisível no web."
+  ],
+  "updated_files": ["/app/backend/tests/test_subscription_p4.py (novo, só teste)", "/app/backend/tests/qa_p4_ui_user.py (novo, helper de teste)"],
+  "success_rate": {"backend": "100% (11/11)", "frontend": "admin 100%; botões web de subscription.tsx corretos no código, mas o fluxo real do usuário normal falha (paywall)"},
+  "seed_data_creation": "Usuários test_p4_*@lmp-qa-invalid.com, seus email_codes, 1 doc subscription 'cancelled' (source TEST_P4_seed) e event ids TEST_P4_*. Tudo apagado por id/email exato; conferido: 0 restantes. Removido do admin 1 device web adicionado pelo login de UI (por device_id exato). Admin: email_verified=true, 1 assinatura (inalterada).",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Rodar: cd /app/backend && python -m pytest tests/test_subscription_p4.py -v (pytest.ini sem xdist aqui; não usar -n). UI: python tests/qa_p4_ui_user.py mk -> login web com email/pw de /tmp/p4_ui_user.json -> python tests/qa_p4_ui_user.py rm (também remove devices novos do admin). Os botões não têm data-testid no DOM: usar textos 'Start 7-Day Free Trial' (tela), 'Start Free Trial' (paywall) e 'Restore Purchases' (nth 0 = tela, nth 1 = paywall)."
+}
