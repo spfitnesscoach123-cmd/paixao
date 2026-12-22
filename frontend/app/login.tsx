@@ -28,6 +28,15 @@ const BIOMETRIC_ENABLED_KEY = 'biometric_enabled';
 
 const DEBUG_BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 
+// Alert.alert does nothing on web: use the browser dialog there
+const showAlert = (title: string, message: string) => {
+  if (Platform.OS === 'web') {
+    window.alert(`${title}\n\n${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+};
+
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -79,7 +88,7 @@ export default function Login() {
             const loggedUser = await login(savedEmail, savedPassword);
             router.replace(loggedUser.email_verified ? '/(tabs)/athletes' : '/verify-code?mode=verify');
           } catch (error: any) {
-            Alert.alert(t('common.error'), t('auth.invalidCredentials'));
+            showAlert(t('common.error'), t('auth.invalidCredentials'));
             // Clear invalid credentials
             await AsyncStorage.multiRemove([BIOMETRIC_EMAIL_KEY, BIOMETRIC_PASSWORD_KEY, BIOMETRIC_ENABLED_KEY]);
             setHasSavedCredentials(false);
@@ -94,7 +103,7 @@ export default function Login() {
 
   const handleLogin = async () => {
     if (!email || !password) {
-      Alert.alert(t('common.error'), t('auth.fillAllFields'));
+      showAlert(t('common.error'), t('auth.fillAllFields'));
       return;
     }
 
@@ -129,7 +138,7 @@ export default function Login() {
       
       router.replace('/(tabs)/athletes');
     } catch (error: any) {
-      Alert.alert(t('common.error'), error.message);
+      showAlert(t('common.error'), error.message);
     } finally {
       setIsLoading(false);
     }

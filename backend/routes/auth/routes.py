@@ -464,17 +464,18 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
 
 @router.post("/auth/register", response_model=TokenResponse)
 async def register(user_data: UserRegister):
-    # Check if user exists
-    existing_user = await db.users.find_one({"email": user_data.email})
+    email = _normalize_email(user_data.email)
+    # Check if user exists (case-insensitive). Generic answer: never confirm the email has an account
+    existing_user = await _find_user_by_email(email)
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email already registered"
+            detail="REGISTRATION_FAILED"
         )
     
     # Create new user with device info
     user_doc = {
-        "email": user_data.email,
+        "email": email,
         "name": user_data.name,
         "hashed_password": hash_password(user_data.password),
         "created_at": datetime.utcnow(),
@@ -497,7 +498,7 @@ async def register(user_data: UserRegister):
     
     # Send the 6-digit confirmation code (access is blocked until confirmed)
     try:
-        await _issue_code(user_data.email, "verify", user_data.name)
+        await _issue_code(email, "verify", user_data.name)
     except HTTPException as e:
         logging.warning(f"Register: confirmation code not sent ({e.detail})")
     
@@ -508,7 +509,7 @@ async def register(user_data: UserRegister):
         access_token=access_token,
         user=UserResponse(
             id=user_id,
-            email=user_data.email,
+            email=email,
             name=user_data.name,
             role="coach",  # Novos usuários são sempre coach
             pro_access_override=False,  # Novos usuários não têm override
@@ -519,8 +520,8 @@ async def register(user_data: UserRegister):
 
 @router.post("/auth/login", response_model=TokenResponse)
 async def login(credentials: UserLogin):
-    # Find user
-    user = await db.users.find_one({"email": credentials.email})
+    # Find user (email is case-insensitive)
+    user = await _find_user_by_email(credentials.email)
     if not user or not verify_password(credentials.password, user["hashed_password"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -576,7 +577,7 @@ async def login(credentials: UserLogin):
                 {"$push": {"registered_devices": new_device}}
             )
             # Warn the owner by email when a device not seen before enters the account
-            if registered_devices:
+            if registered_devices and user.get("email") != "contato@loadmanagerpro.com.br":
                 asyncio.create_task(_notify_new_device(user, new_device))
     
     access_token = create_access_token(data={"sub": user_id, "tv": user.get("token_version", 0)})
@@ -690,7 +691,19 @@ GENERIC_CODE_ERROR = "INVALID_OR_EXPIRED_CODE"
 
 
 def _normalize_email(email: str) -> str:
-    return (email or "").strip()
+    return (email or "").strip().lower()
+
+
+async def _find_user_by_email(email: str) -> Optional[dict]:
+    """Case-insensitive lookup so 'Ana@X.com' and 'ana@x.com' are the same account.
+    Existing accounts stored with capitals keep working without any data change."""
+    import re
+    e = _normalize_email(email)
+    if not e:
+        return None
+    return await db.users.find_one({"email": e}) or await db.users.find_one(
+        {"email": {"$regex": f"^{re.escape(e)}$", "$options": "i"}}
+    )
 
 
 async def _issue_code(email: str, purpose: str, name: Optional[str], background: bool = False) -> None:
@@ -701,20 +714,16 @@ async def _issue_code(email: str, purpose: str, name: Optional[str], background:
         "email": email, "purpose": purpose, "created_at": {"$gte": now - timedelta(hours=1)}
     })
     last = await db.email_codes.find_one(
-        {"email": email, "purpose": purpose}, sort=[("created_at", -1)]
+        {"email": email, "purpose": purpose, "send_failed": {"$ne": True}}, sort=[("created_at", -1)]
     )
-    if recent >= CODE_MAX_SENDS_PER_HOUR or (
-        last and (now - last["created_at"]).total_seconds() < CODE_RESEND_COOLDOWN_SECONDS
-    ):
+    if recent >= CODE_MAX_SENDS_PER_HOUR:
         raise HTTPException(status_code=429, detail="TOO_MANY_REQUESTS")
+    if last and (now - last["created_at"]).total_seconds() < CODE_RESEND_COOLDOWN_SECONDS:
+        # A code was really sent less than a minute ago
+        raise HTTPException(status_code=429, detail="CODE_RECENTLY_SENT")
 
-    # Any earlier code for this email/purpose stops working (marked, never deleted)
-    await db.email_codes.update_many(
-        {"email": email, "purpose": purpose, "used": False},
-        {"$set": {"used": True, "invalidated_at": now}}
-    )
     code = f"{secrets.randbelow(1_000_000):06d}" if name is not None else None
-    await db.email_codes.insert_one({
+    inserted = await db.email_codes.insert_one({
         "email": email,
         "purpose": purpose,
         # Unknown emails still get a record so limits behave the same (no account leak)
@@ -724,13 +733,37 @@ async def _issue_code(email: str, purpose: str, name: Optional[str], background:
         "created_at": now,
         "expires_at": now + timedelta(minutes=CODE_TTL_MINUTES),
     })
-    if code:
-        subject, html = code_email(name, code, purpose)
-        if background:
-            # Same response time and answer whether or not the account exists
-            asyncio.create_task(_safe_send(subject, html, email))
-        else:
+    if not code:
+        return
+    subject, html = code_email(name, code, purpose)
+
+    async def _deliver() -> None:
+        try:
             await send_email(to=[email], subject=subject, html=html)
+        except Exception:
+            # Not delivered: this code can't be used, doesn't block an immediate resend,
+            # and the code the person already has in the inbox keeps working
+            await db.email_codes.update_one(
+                {"_id": inserted.inserted_id},
+                {"$set": {"used": True, "send_failed": True}}
+            )
+            raise
+        # Delivered: only now earlier codes stop working (marked, never deleted)
+        await db.email_codes.update_many(
+            {"email": email, "purpose": purpose, "used": False, "_id": {"$ne": inserted.inserted_id}},
+            {"$set": {"used": True, "invalidated_at": datetime.utcnow()}}
+        )
+
+    if background:
+        # Same response time and answer whether or not the account exists
+        async def _bg() -> None:
+            try:
+                await _deliver()
+            except Exception as e:
+                logging.warning(f"Code email not sent: {getattr(e, 'detail', e)}")
+        asyncio.create_task(_bg())
+    else:
+        await _deliver()
 
 
 async def _consume_code(email: str, purpose: str, code: str) -> bool:
@@ -811,7 +844,7 @@ async def confirm_email(request: CodeRequest, current_user: dict = Depends(get_c
 async def forgot_password(request: ForgotPasswordRequest):
     """Send a password-reset code. Same answer whether or not the email has an account."""
     email = _normalize_email(request.email)
-    user = await db.users.find_one({"email": email})
+    user = await _find_user_by_email(email)
     deleted = user and user.get("account_deletion_status") == AccountDeletionStatus.DELETED.value
     # Only the app's own per-email limit (applied equally to every email) can surface;
     # the actual send runs in the background so provider errors never reveal anything.
@@ -825,7 +858,7 @@ async def reset_password(request: ResetPasswordRequest):
     email = _normalize_email(request.email)
     if len(request.new_password or "") < 6:
         raise HTTPException(status_code=400, detail="PASSWORD_TOO_SHORT")
-    user = await db.users.find_one({"email": email})
+    user = await _find_user_by_email(email)
     if not user or not await _consume_code(email, "reset", request.code):
         raise HTTPException(status_code=400, detail=GENERIC_CODE_ERROR)
 

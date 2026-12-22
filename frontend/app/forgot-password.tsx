@@ -19,6 +19,15 @@ import { colors } from '../constants/theme';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useTheme } from '../contexts/ThemeContext';
 
+// Alert.alert does nothing on web: use the browser dialog there
+const showAlert = (title: string, message: string) => {
+  if (Platform.OS === 'web') {
+    window.alert(`${title}\n\n${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+};
+
 export default function ForgotPassword() {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -30,7 +39,7 @@ export default function ForgotPassword() {
 
   const handleSendCode = async () => {
     if (!email) {
-      Alert.alert(t('common.error'), t('auth.fillAllFields'));
+      showAlert(t('common.error'), t('auth.fillAllFields'));
       return;
     }
 
@@ -40,7 +49,7 @@ export default function ForgotPassword() {
       await api.post('/auth/forgot-password', { email: email.trim() });
       router.push({ pathname: '/verify-code', params: { mode: 'reset', email: email.trim() } } as any);
     } catch (error: any) {
-      Alert.alert(t('common.error'), t('common.tryAgain'));
+      showAlert(t('common.error'), t('common.tryAgain'));
     } finally {
       setIsLoading(false);
     }

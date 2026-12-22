@@ -445,3 +445,5 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 - dependencies.resolve_user: bloqueia rotas (403 EMAIL_NOT_VERIFIED) até confirmar; rotas /auth/* liberadas.
 - Email via Emergent managed (emailer.py/email_guard.py). Railway NÃO tem EMERGENT_EMAIL_KEY — não publicar no Railway antes de resolver o envio de e-mail lá.
 - Nova tela app/verify-code.tsx; guarda nas abas.
+- Prompt 1 ajustes: emailer.py usa Resend próprio (RESEND_API_KEY + EMAIL_FROM) quando configurado; admin sem aviso de novo aparelho; e-mail sem diferença de maiúsculas; cadastro com erro genérico REGISTRATION_FAILED; tela do código mostra se o envio falhou; erros visíveis na web; código antigo só é invalidado após envio bem-sucedido.
+- Pendências conhecidas (não corrigir sem pedido): abas piscam antes do redirecionamento; ~0,2s diferença no forgot-password; senha do Face ID no AsyncStorage; contador de tentativas não atômico; PUT /auth/profile sem role; cadastro aceita senha de 1 caractere; busca de e-mail sem caixa lê a coleção toda quando não existe; rótulos das abas cortados na web.

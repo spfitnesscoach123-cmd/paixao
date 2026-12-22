@@ -28,6 +28,8 @@ const TEXTS = {
     verifyTitle: 'Confirme seu e-mail',
     resetTitle: 'Nova senha',
     verifySubtitle: 'Enviamos um código de 6 dígitos para o seu e-mail. Digite-o abaixo para liberar o acesso.',
+    sendingSubtitle: 'Enviando o código para o seu e-mail...',
+    failedSubtitle: 'Não conseguimos enviar o código agora. Toque em "Reenviar código" para tentar de novo.',
     resetSubtitle: 'Se o e-mail tiver conta, enviamos um código de 6 dígitos. Digite-o e escolha a nova senha.',
     code: 'Código de 6 dígitos',
     newPassword: 'Nova senha',
@@ -36,7 +38,7 @@ const TEXTS = {
     resetButton: 'Trocar senha',
     resend: 'Reenviar código',
     resendIn: 'Reenviar em',
-    resent: 'Se possível, um novo código foi enviado.',
+    resent: 'Enviamos um novo código para o seu e-mail.',
     invalidCode: 'Código inválido ou expirado. Peça um novo código se precisar.',
     tooMany: 'Muitos pedidos. Aguarde alguns minutos e tente de novo.',
     sendFailed: 'Não foi possível enviar o código agora. Tente de novo em instantes.',
@@ -53,6 +55,8 @@ const TEXTS = {
     verifyTitle: 'Confirm your email',
     resetTitle: 'New password',
     verifySubtitle: 'We sent a 6-digit code to your email. Type it below to unlock access.',
+    sendingSubtitle: 'Sending the code to your email...',
+    failedSubtitle: 'We could not send the code right now. Tap "Resend code" to try again.',
     resetSubtitle: 'If the email has an account, we sent a 6-digit code. Type it and choose a new password.',
     code: '6-digit code',
     newPassword: 'New password',
@@ -61,7 +65,7 @@ const TEXTS = {
     resetButton: 'Change password',
     resend: 'Resend code',
     resendIn: 'Resend in',
-    resent: 'If possible, a new code was sent.',
+    resent: 'We sent a new code to your email.',
     invalidCode: 'Invalid or expired code. Request a new code if needed.',
     tooMany: 'Too many requests. Wait a few minutes and try again.',
     sendFailed: 'Could not send the code right now. Try again shortly.',
@@ -82,7 +86,7 @@ export default function VerifyCode() {
   const { locale } = useLanguage();
   const tx = locale?.startsWith('pt') ? TEXTS.pt : TEXTS.en;
   const router = useRouter();
-  const params = useLocalSearchParams<{ mode?: string; email?: string; sent?: string }>();
+  const params = useLocalSearchParams<{ mode?: string; email?: string }>();
   const mode = params.mode === 'reset' ? 'reset' : 'verify';
   const resetEmail = typeof params.email === 'string' ? params.email : '';
   const { user, setVerifiedUser, logout } = useAuth();
@@ -91,7 +95,11 @@ export default function VerifyCode() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [cooldown, setCooldown] = useState(mode === 'reset' || params.sent === '1' ? RESEND_SECONDS : 0);
+  const [cooldown, setCooldown] = useState(mode === 'reset' ? RESEND_SECONDS : 0);
+  // Verify mode shows the truth about the email: sending, sent or failed
+  const [sendStatus, setSendStatus] = useState<'pending' | 'sent' | 'failed'>(mode === 'reset' ? 'sent' : 'pending');
+  // Inline message: visible on phone and on web (Alert does nothing on web)
+  const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const autoSent = useRef(false);
 
   useEffect(() => {
@@ -101,6 +109,7 @@ export default function VerifyCode() {
   }, [cooldown]);
 
   const requestCode = async (silent: boolean) => {
+    if (!silent) setNotice(null);
     try {
       if (mode === 'reset') {
         await api.post('/auth/forgot-password', { email: resetEmail });
@@ -108,17 +117,26 @@ export default function VerifyCode() {
         await api.post('/auth/send-verification-code');
       }
       setCooldown(RESEND_SECONDS);
-      if (!silent) Alert.alert(tx.success, tx.resent);
+      setSendStatus('sent');
+      if (!silent) setNotice({ type: 'success', text: tx.resent });
     } catch (error: any) {
-      if (silent) return;
       const st = error.response?.status;
-      Alert.alert(tx.error, st === 429 ? tx.tooMany : tx.sendFailed);
+      const detail = error.response?.data?.detail;
+      if (st === 429 && detail === 'CODE_RECENTLY_SENT') {
+        // A code really went out less than a minute ago (e.g. right after sign-up)
+        setSendStatus('sent');
+        setCooldown(RESEND_SECONDS);
+        if (!silent) setNotice({ type: 'error', text: tx.tooMany });
+        return;
+      }
+      if (mode === 'verify') setSendStatus('failed');
+      setNotice({ type: 'error', text: st === 429 ? tx.tooMany : tx.sendFailed });
     }
   };
 
-  // Existing accounts arriving here from login get their code sent automatically
+  // Always ask the server: it tells whether a code was really sent
   useEffect(() => {
-    if (mode === 'verify' && params.sent !== '1' && !autoSent.current) {
+    if (mode === 'verify' && !autoSent.current) {
       autoSent.current = true;
       requestCode(true);
     }
@@ -127,28 +145,33 @@ export default function VerifyCode() {
   const handleSubmit = async () => {
     const clean = code.replace(/\D/g, '');
     if (clean.length !== 6) {
-      Alert.alert(tx.error, tx.codeLength);
+      setNotice({ type: 'error', text: tx.codeLength });
       return;
     }
     if (mode === 'reset') {
       if (newPassword.length < 6) {
-        Alert.alert(tx.error, tx.passwordMin);
+        setNotice({ type: 'error', text: tx.passwordMin });
         return;
       }
       if (newPassword !== confirmPassword) {
-        Alert.alert(tx.error, tx.passwordsDontMatch);
+        setNotice({ type: 'error', text: tx.passwordsDontMatch });
         return;
       }
     }
 
+    setNotice(null);
     setIsLoading(true);
     try {
       if (mode === 'reset') {
         await api.post('/auth/reset-password', { email: resetEmail, code: clean, new_password: newPassword });
         // Signed out everywhere, including this device
         await logout();
-        Alert.alert(tx.success, tx.resetDone, [{ text: 'OK', onPress: () => router.replace('/login') }]);
-        if (Platform.OS === 'web') router.replace('/login');
+        if (Platform.OS === 'web') {
+          window.alert(`${tx.success}\n\n${tx.resetDone}`);
+          router.replace('/login');
+        } else {
+          Alert.alert(tx.success, tx.resetDone, [{ text: 'OK', onPress: () => router.replace('/login') }]);
+        }
       } else {
         const response = await api.post('/auth/confirm-email', { code: clean });
         setVerifiedUser(response.data);
@@ -156,7 +179,7 @@ export default function VerifyCode() {
       }
     } catch (error: any) {
       const st = error.response?.status;
-      Alert.alert(tx.error, st === 429 ? tx.tooMany : tx.invalidCode);
+      setNotice({ type: 'error', text: st === 429 ? tx.tooMany : tx.invalidCode });
     } finally {
       setIsLoading(false);
     }
@@ -186,12 +209,33 @@ export default function VerifyCode() {
               </LinearGradient>
             </View>
             <Text style={styles.title}>{mode === 'reset' ? tx.resetTitle : tx.verifyTitle}</Text>
-            <Text style={styles.subtitle}>{mode === 'reset' ? tx.resetSubtitle : tx.verifySubtitle}</Text>
+            <Text style={styles.subtitle} testID="verify-subtitle">
+              {mode === 'reset'
+                ? tx.resetSubtitle
+                : sendStatus === 'sent'
+                  ? tx.verifySubtitle
+                  : sendStatus === 'failed'
+                    ? tx.failedSubtitle
+                    : tx.sendingSubtitle}
+            </Text>
             {!!shownEmail && <Text style={styles.emailText} testID="verify-email-text">{shownEmail}</Text>}
             <View style={styles.spectralLine} />
           </View>
 
           <View style={styles.form}>
+            {notice && (
+              <View
+                style={[styles.notice, notice.type === 'error' ? styles.noticeError : styles.noticeSuccess]}
+                testID="verify-notice"
+              >
+                <Ionicons
+                  name={notice.type === 'error' ? 'alert-circle' : 'checkmark-circle'}
+                  size={18}
+                  color={notice.type === 'error' ? colors.status.error : colors.status.success}
+                />
+                <Text style={styles.noticeText}>{notice.text}</Text>
+              </View>
+            )}
             <View style={[styles.inputContainer, styles.glowEffect]}>
               <Ionicons name="keypad-outline" size={20} color={colors.accent.primary} style={styles.inputIcon} />
               <TextInput
@@ -353,6 +397,18 @@ const createStyles = (colors: any) => StyleSheet.create({
   linkText: { fontSize: 15, color: colors.accent.light, fontWeight: '700' },
   linkDisabled: { color: colors.text.tertiary },
   secondaryText: { fontSize: 14, color: colors.text.secondary },
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 16,
+  },
+  noticeError: { backgroundColor: 'rgba(239, 68, 68, 0.1)', borderColor: 'rgba(239, 68, 68, 0.4)' },
+  noticeSuccess: { backgroundColor: 'rgba(16, 185, 129, 0.1)', borderColor: 'rgba(16, 185, 129, 0.3)' },
+  noticeText: { flex: 1, fontSize: 14, color: colors.text.primary, lineHeight: 20 },
   supportBox: {
     marginTop: 24,
     padding: 16,

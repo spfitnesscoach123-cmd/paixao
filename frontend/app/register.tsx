@@ -20,6 +20,15 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { colors } from '../constants/theme';
 import { useTheme } from '../contexts/ThemeContext';
 
+// Alert.alert does nothing on web: use the browser dialog there
+const showAlert = (title: string, message: string) => {
+  if (Platform.OS === 'web') {
+    window.alert(`${title}\n\n${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+};
+
 export default function Register() {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -31,27 +40,27 @@ export default function Register() {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const { register } = useAuth();
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const router = useRouter();
 
   const handleRegister = async () => {
     if (!name || !email || !password || !confirmPassword) {
-      Alert.alert(t('common.error'), t('auth.fillAllFields'));
+      showAlert(t('common.error'), t('auth.fillAllFields'));
       return;
     }
 
     if (password !== confirmPassword) {
-      Alert.alert(t('common.error'), t('auth.passwordsDoNotMatch'));
+      showAlert(t('common.error'), t('auth.passwordsDoNotMatch'));
       return;
     }
 
     if (password.length < 6) {
-      Alert.alert(t('common.error'), t('auth.passwordMinLength'));
+      showAlert(t('common.error'), t('auth.passwordMinLength'));
       return;
     }
 
     if (!acceptedTerms) {
-      Alert.alert(t('common.error'), t('auth.mustAcceptTerms'));
+      showAlert(t('common.error'), t('auth.mustAcceptTerms'));
       return;
     }
 
@@ -59,9 +68,17 @@ export default function Register() {
     try {
       await register(email, password, name);
       // The confirmation code was already emailed by the server
-      router.replace('/verify-code?mode=verify&sent=1');
+      router.replace('/verify-code?mode=verify');
     } catch (error: any) {
-      Alert.alert(t('common.error'), error.message);
+      // Generic answer: never tells whether the email already has an account
+      showAlert(
+        t('common.error'),
+        error.message === 'REGISTRATION_FAILED'
+          ? (locale?.startsWith('pt')
+              ? 'Não foi possível criar a conta com esses dados. Se você já tem conta, use Entrar ou Esqueceu a senha.'
+              : 'We could not create an account with these details. If you already have an account, use Login or Forgot password.')
+          : error.message
+      );
     } finally {
       setIsLoading(false);
     }

@@ -16,8 +16,13 @@ BILLING_CODES = ("insufficient_credits", "integration_disabled", "daily_limit_re
 
 
 async def send_email(*, to: list[str], subject: str, html: str, idempotency_key: str | None = None) -> str:
-    """Send one email; `html` comes from a server-side template (G4). Returns the provider id."""
+    """Send one email; `html` comes from a server-side template (G4). Returns the provider id.
+    Production (own domain): uses the owner's Resend account when RESEND_API_KEY is set,
+    sending from EMAIL_FROM (e.g. "LoadManager Pro <nao-responda@loadmanagerpro.com.br>").
+    Otherwise (preview): Emergent managed email."""
     _assert_safe_email(subject, html)
+    if os.environ.get("RESEND_API_KEY"):
+        return await _send_via_resend(to=to, subject=subject, html=html, idempotency_key=idempotency_key)
     key = os.environ.get("EMERGENT_EMAIL_KEY")
     if not key:
         raise HTTPException(503, "Email is not configured yet")
@@ -44,6 +49,33 @@ async def send_email(*, to: list[str], subject: str, html: str, idempotency_key:
     if resp.status_code == 429:
         raise HTTPException(429, "Too many emails, try again in a few minutes")
     logger.error("Email send failed: %s %s", resp.status_code, resp.text[:200])
+    raise HTTPException(502, "Failed to send email")
+
+
+RESEND_API_URL = "https://api.resend.com/emails"
+DEFAULT_EMAIL_FROM = f"{EMAIL_FROM_NAME} <nao-responda@loadmanagerpro.com.br>"
+
+
+async def _send_via_resend(*, to: list[str], subject: str, html: str, idempotency_key: str | None) -> str:
+    """Owner's own Resend account, sender on the loadmanagerpro.com.br domain."""
+    key = os.environ.get("RESEND_API_KEY", "")
+    sender = (os.environ.get("EMAIL_FROM") or "").strip() or DEFAULT_EMAIL_FROM
+    payload = {"from": sender, "to": to, "subject": subject, "html": html}
+    if EMAIL_REPLY_TO:
+        payload["reply_to"] = EMAIL_REPLY_TO
+    headers = {"Authorization": f"Bearer {key}"}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key[:256]
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(RESEND_API_URL, headers=headers, json=payload)
+    if resp.status_code in (200, 202):
+        return resp.json().get("id", "")
+    # Never log the key; only status and provider message
+    logger.error("Resend send failed: %s %s", resp.status_code, resp.text[:200])
+    if resp.status_code == 429:
+        raise HTTPException(429, "Too many emails, try again in a few minutes")
+    if resp.status_code == 422:
+        raise HTTPException(422, "This email could not be sent")
     raise HTTPException(502, "Failed to send email")
 
 

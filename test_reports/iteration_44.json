@@ -1,0 +1,73 @@
+{
+  "summary": "Full regression of PROMPT 1 (6-digit email codes) + 5 new changes. Backend: 17 checks (B1-B10, N1-N3), all passed in at least one run. Last run: 16 passed, 1 skipped (B4b skipped only because the email provider was rate-limiting; it passed at 06:30 UTC with a real delivered+...@resend.dev send). Frontend: F1-F6 all passed on mobile web viewport 390x844. No app source files changed. New bug found: when a code is resent and the send fails, the earlier code is already invalidated, so a user can be left with no valid code. The verify screen sends a code automatically every time it opens, which makes this worse. Two minor observations also logged.",
+  "checks_one_by_one": {
+    "B1": "PASS - register returns token with email_verified=false; /api/athletes 403 EMAIL_NOT_VERIFIED; /api/auth/me 200; code stored only as a bcrypt hash",
+    "B2": "PASS - wrong code 400 INVALID_OR_EXPIRED_CODE; right code 200 email_verified=true; /api/athletes 200",
+    "B3": "PASS - reused code 400, expired code 400, after 5 wrong attempts the right code is rejected (doc used=true, attempts=5)",
+    "B4": "PASS - send within 60s of a successful send -> 429 CODE_RECENTLY_SENT (simulated doc + real delivered@resend.dev send). Failed sends -> send_failed=true, used=true, no cooldown (4 immediate resends allowed, over HTTP while the provider was rate-limiting and in-process with a forced 422); 6th send in the hour -> 429 TOO_MANY_REQUESTS",
+    "B5": "PASS - POST /api/auth/verify-email -> 404",
+    "B6": "PASS - forgot-password returns an identical 200 {message: IF_ACCOUNT_EXISTS_CODE_SENT} for existing and unknown emails, including while the provider was rate-limiting; second call gets an identical 429 CODE_RECENTLY_SENT for both",
+    "B7": "PASS - missing code 422; wrong code 400; valid code 200; old tokens from 2 devices 401; reused code 400; old password 401; new password 200",
+    "B8": "PASS - legacy user without the email_verified field: login 200 with email_verified=false, /athletes 403, confirm -> 200",
+    "B9": "PASS - admin login (any casing) 200 + /athletes 200 + new-device login 200. In-process with the notifier monkeypatched: _notify_new_device NOT called for admin, called exactly once for a normal user with 1 device logging in from a new device_id. Backend log: no line for admin; 'Notification email not sent' line for the normal user (send attempted)",
+    "B10": "PASS - the 4 templates have no href/src/form/input and the footer says 'LoadManager Pro'; extra to/subject/html fields are ignored (no code doc created for an injected recipient)",
+    "N1": "PASS - 'TEST_Ana.X..@LMP-QA-Invalid.com' stored lowercase; re-register in lower/original/UPPER case -> 400 REGISTRATION_FAILED; login works in all 3 casings; only 1 user doc. Legacy user stored as 'Legacy.User..@Test-QA-Invalid.com': login with original and lowercase OK, forgot + reset with lowercase OK, new password works, old one 401",
+    "N2": "PASS - duplicate register detail is exactly REGISTRATION_FAILED; the text 'already' never appears",
+    "N3": "PASS - unit test with monkeypatched httpx: with RESEND_API_KEY set, POST https://api.resend.com/emails, Bearer key, from 'LoadManager Pro <nao-responda@loadmanagerpro.com.br>', EMAIL_FROM override honored, reply_to contato@loadmanagerpro.com.br; without the key it uses Emergent /api/v1/email/send with contact_email. The env var was NOT set on the server",
+    "F1": "PASS - admin login (typed as Contato@LoadManagerPro.com.br) -> /athletes tabs (Operations Hub). The device the test added was removed afterwards",
+    "F2": "PASS - UI register -> /verify-code?mode=verify. When the send really worked (delivered+..@resend.dev) verify-subtitle shows 'We sent a 6-digit code...' and Resend shows a 58s countdown. When it failed (provider 429) it shows 'We could not send the code right now. Tap \"Resend code\"...'. verify-notice shows 'Invalid or expired code...' on web after a wrong code. Valid code -> /athletes",
+    "F3": "PASS - unverified login -> verify-code (subtitle 'sent' when a code was really sent < 60s ago, 'failed' otherwise); wrong code shows the inline notice; valid code -> /athletes",
+    "F4": "PASS - an unverified session opening /athletes directly is redirected to /verify-code?mode=verify",
+    "F5": "PASS - forgot-password -> verify-code?mode=reset&email=...; valid code + new password -> browser dialog 'Done ... Password changed' -> /login; new password logs in -> /athletes",
+    "F6": "PASS - on web, window.alert dialogs appear: wrong password 'Error\\n\\nIncorrect email or password'; register with an existing email (UPPERCASE) shows the generic 'We could not create an account with these details...'; empty forgot email 'Please fill in all fields'"
+  },
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/auth/send-verification-code (and the verify-code screen's automatic send when it opens)", "issue": "_issue_code (routes.py:726-729) marks every earlier unused code as used BEFORE it tries to send. If the send then fails (provider 429/422/5xx), the code the user already received is gone and no new one exists. Reproduced: a code delivered 2 min earlier, then the screen reopens (silent POST send-verification-code -> provider 429), then confirming with the inbox code gives 400 INVALID_OR_EXPIRED_CODE. verify-code.tsx:138-143 sends automatically on every mount, so a web reload or app restart more than 60s after the last send always invalidates the inbox code, and during a provider outage it leaves the user with no valid code.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/auth/register", "issue": "No server-side minimum password length: a 1-character password returns 200. reset-password enforces 6 (PASSWORD_TOO_SHORT). Only the frontend validates register."},
+      {"endpoint": "_find_user_by_email", "issue": "The case-insensitive fallback is an unanchored-index $regex with $options i. Every unknown email (login/forgot) scans the whole users collection. Fine at the current size; a normalized email field with an index would scale better."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "verify-code auto-send on mount", "issue": "Every mount silently calls send-verification-code. After more than 60s this issues a new code and invalidates the one in the inbox (see backend critical). If the hourly limit is reached, the subtitle says 'could not send' even though a valid code may still be in the inbox.", "affected_testIDs": ["verify-subtitle", "verify-notice"]}
+    ],
+    "design_issues": [
+      {"screen": "(tabs) bottom tab bar on web 390x844", "issues": ["Tab labels (Athletes/Team/Periodiza.../Dashboard/Profile) are clipped at the bottom edge of the viewport"]},
+      {"screen": "Trial welcome modal (web)", "issues": ["Shows 'Then: Unavailable/month' on web because the store price is not available there (out of scope, cosmetic)"]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_email_codes_auth_v2.py",
+    "/app/backend/tests/qa_code_inject.py",
+    "/app/backend/tests/qa_observations_it44.py",
+    "/app/test_reports/pytest/pytest_email_codes_it44.xml"
+  ],
+  "action_items": [
+    "HIGH: in _issue_code, invalidate earlier codes only AFTER a successful send (or roll back the invalidation when send_email raises), so a failed resend never destroys a valid delivered code",
+    "MEDIUM: verify-code.tsx, stop issuing a new code on every mount. Add a status endpoint (e.g. GET /auth/verification-status returning whether an active, really-sent code exists) or only auto-send when there is no active code",
+    "LOW: enforce password length >= 6 in POST /auth/register (same as reset-password)",
+    "LOW: store/index a normalized email field instead of using the case-insensitive regex fallback",
+    "LOW: check that the bottom tab labels are not clipped on web"
+  ],
+  "critical_code_review_comments": [
+    "routes.py is 869 lines (over 700) and duplicates the hash_password/verify_password/create_access_token/PyObjectId helpers that are already in dependencies.py",
+    "Admin exclusion from the device limit and the new-device email is a hardcoded email in two places (routes.py:559, 580). Use a constant or a role flag",
+    "Fake domains such as @lmp-qa-invalid.com are ACCEPTED by the provider (202) when it is not rate-limiting, so send_failed only happens on provider errors and rate limits. Tests no longer assume rejection"
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_email_codes_auth_v2.py (new)",
+    "/app/backend/tests/qa_code_inject.py (new)",
+    "/app/backend/tests/qa_observations_it44.py (new)"
+  ],
+  "success_rate": {"backend": "100% (17/17 checks passed; B4b skipped in the last run only because of the provider rate limit and passed earlier)", "frontend": "100% (6/6)"},
+  "seed_data_creation": "Only TEST_ users and code docs (@lmp-qa-invalid.com, @test-qa-invalid.com, delivered+lmpqa*@resend.dev), all deleted by id/email afterwards (0 left over). Admin: password untouched, email_verified still true, QA devices removed.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && python -m pytest tests/test_email_codes_auth_v2.py -v -s -p no:cacheprovider (no xdist). The provider rate-limits about 10 sends per 10 min; B4b skips while it does. In-process tests (B4c, B9c) share the module LOOP. For UI: qa_ui_users.py create <email> 0|1 (password TestPass1); qa_code_inject.py <email> verify|reset <secs> wait|now|after2 keeps a usable 123456 code (it inserts one when only failed docs exist). Set localStorage role_selected='coach'. Admin web login adds a device: remove it afterwards via DELETE /api/auth/devices/{id}.",
+  "rca_of_issue": "Lost code: _issue_code runs update_many(used=True) on previous codes, then insert_one(new), then send_email. On an exception only the NEW doc is marked send_failed; the previous codes stay invalidated. Repro: qa_observations_it44.py. Fix: move the invalidation after a successful send_email (excluding the new doc), or restore the previous docs in the except branch."
+}
