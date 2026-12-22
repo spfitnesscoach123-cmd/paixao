@@ -1,0 +1,39 @@
+{
+  "summary": "Full regression of PROMPT 1 (6-digit email codes, reset, session invalidation) after the fixes. Backend 10/10 PASS (B1-B10, pytest). Frontend 5/5 PASS (F1-F5, Expo web 390x844). B6 fix confirmed: the provider limit was really hit during the run (backend log shows 'Notification email not sent: Too many emails'), and forgot-password still returned an identical 200 {message: IF_ACCOUNT_EXISTS_CODE_SENT} for existing and unknown emails 8 times out of 8. The app's own 60s limit returns 429 TOO_MANY_REQUESTS the same way for both. F4 fix confirmed: an unverified user with a stored token who opens /athletes, /team, /profile or /data is sent to /verify-code?mode=verify. F5: the reset screen opens in 0.8s while the provider is rate-limited (no hang); reset, then old password 401, new password logs in. No app source files were modified. No deprecated Expo packages detected. No SafeAreaView issues detected.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/forgot-password", "issue": "KNOWN (not new): timing gap of about 0.2s between existing (~0.36s, bcrypt) and unknown (~0.14s) emails."},
+      {"endpoint": "POST /api/auth/login (admin)", "issue": "Each web login from a fresh browser adds a new device to the admin account (243 devices; the limit is bypassed for this account) and sends a new-device email, which uses up the shared provider quota (~10/10min). Old behavior; the QA web device was removed afterwards."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "verify-code.tsx auto-send (lines 102-125)", "issue": "In verify mode, when the screen is opened from login, the code is sent silently. If that send fails (provider 429 or app cooldown 429), the subtitle still says 'We sent a 6-digit code' and 'Resend code' is enabled with no countdown. Suggestion: on 429 TOO_MANY_REQUESTS, set the cooldown anyway.", "testID": "verify-resend-button", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Deep link /athletes or /data while auth is loading", "issue": "(tabs)/_layout.tsx only checks needsVerification. It does not wait for isLoading, so the tab screen mounts for a moment and fires GET /api/athletes (403) before the redirect. No data leaks because the backend blocks it. Suggestion: return null/loader while isLoading.", "affected_testIDs": []}
+    ],
+    "design_issues": [
+      {"screen": "Welcome/trial modal (web)", "issues": ["Shows 'Then: Unavailable/month' on web because there is no store price. Old behavior, outside PROMPT 1."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_email_codes_auth.py", "/app/test_reports/pytest/pytest_email_codes_it43.xml", "/app/backend/tests/qa_ui_users.py", "/app/backend/tests/qa_code_watcher.py"],
+  "action_items": [
+    "LOW: verify-code.tsx: on a failed silent auto-send that returns 429, start the cooldown, or change the subtitle so it does not claim a code was sent",
+    "LOW: (tabs)/_layout.tsx: render nothing while AuthContext isLoading so the tab screens do not mount before the redirect"
+  ],
+  "critical_code_review_comments": [
+    "forgot_password: only the app limiter (applied equally to every email) can surface; send_email runs via asyncio.create_task(_safe_send). Verified.",
+    "Templates: no href/src/form/input; footer 'LoadManager Pro — contato@loadmanagerpro.com.br'. Extra to/subject/html fields are ignored (no code doc for an injected 'to').",
+    "delivered+...@resend.dev register/confirm/forgot -> 200. The app does not return email_id (fixed generic responses by design)."
+  ],
+  "updated_files": ["/app/backend/tests/test_email_codes_auth.py (rewritten as B1-B10)", "/app/backend/tests/qa_ui_users.py (new QA helper)"],
+  "success_rate": {"backend": "100% (10/10)", "frontend": "100% (5/5)"},
+  "seed_data_creation": "TEST_ users on @lmp-qa-invalid.com plus one delivered+lmpqa...@resend.dev; all deleted together with their email_codes (0 left). Admin: QA devices from B9 and the F1 web login were removed through DELETE /auth/devices. Admin password was not touched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && python -m pytest tests/test_email_codes_auth.py -v -s (xdist is not installed, no pytest.ini). For UI: python tests/qa_ui_users.py create <email> 0|1 (password TestPass1) and qa_code_watcher.py <email> verify|reset <secs> in the background to patch codes to 123456. Set localStorage role_selected='coach'. Admin web login adds a device: remove it afterwards.",
+  "rca_of_issue": "Previous B6 enumeration fixed: the provider error no longer reaches the HTTP response because the send runs in the background."
+}
