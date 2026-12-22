@@ -1,0 +1,24 @@
+{
+  "summary": "PROMPT 2 (remoção da chave JWT padrão hardcoded). Backend 13/13 testes passaram (tests/test_jwt_secret_p2.py), frontend 2/2 fluxos passaram (390x844). Nenhum arquivo da aplicação nem o .env foi modificado; o admin não foi alterado; nenhum valor de segredo foi impresso no relatório. Resultado por item: T1 PASS, T2 PASS, T3 PASS, T4 PASS, T5 PASS.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": [], "react_native_issues": []},
+  "checks": {
+    "T1": "PASS - login do admin 200; /api/auth/me 200 (email correto); /api/athletes 200 (lista); web: login -> /athletes Operations Hub com as abas (Athletes/Team/Periodization/Dashboard/Profile)",
+    "T2": "PASS - token HS256 assinado com a chave antiga padrão (sub=id do admin, exp válido) com tv=0 e com tv=token_version real -> 401 'Could not validate credentials' em /api/auth/me e /api/athletes; extra: token alg=none -> 401",
+    "T3": "PASS - uvicorn server:app --port 8055 com JWT_SECRET_KEY='' e com '   ' encerra com exit 1, log 'CRITICAL ... JWT_SECRET_KEY is not set. The server refuses to start without the login signing key.' + RuntimeError, sem 'Application startup complete', porta 8055 não responde, nenhum segredo (nem a chave real, nem a antiga) na saída; import de config com os.environ['JWT_SECRET_KEY']='' -> RuntimeError; variável totalmente ausente (load_dotenv neutralizado em subprocess) -> RuntimeError; controle com a chave presente -> import OK",
+    "T4": "PASS - grep em todo /app (sem node_modules/.git/tests/test_reports/.env) por 'your-secret-key-change-in-production', os.environ.get('JWT_SECRET_KEY', ...) e getenv('JWT_SECRET_KEY', ...) -> nenhum resultado. config.py usa os.environ.get sem default + falha; server_original_backup.py usa os.environ['JWT_SECRET_KEY']; routes/auth/routes.py e dependencies.py importam SECRET_KEY do config. Observação: o literal antigo continua no histórico git (commits anteriores) - não afeta o código em execução",
+    "T5": "PASS - API: register -> /athletes 403 antes de confirmar -> código 123456 -> confirm-email 200 (email_verified=true) -> /athletes 200 -> login do usuário verificado 200; forgot-password 200 -> reset-password com código 200 -> token antigo 401, login com senha nova 200, senha antiga 401; envio real para delivered+...@resend.dev no register OK. Web: register -> /verify-code?mode=verify -> 123456 -> /athletes (usuário verificado no DB)"
+  },
+  "test_report_links": ["/app/backend/tests/test_jwt_secret_p2.py", "/app/test_reports/pytest/pytest_it47_p2.xml"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "routes/auth/routes.py:451 define um create_access_token duplicado do de dependencies.py:33 (mesma chave do config; só duplicação, não é falha de segurança).",
+    "Opcional: o literal antigo ainda existe no histórico git; como a chave atual é diferente do literal antigo, não há risco para tokens atuais."
+  ],
+  "updated_files": ["/app/backend/tests/test_jwt_secret_p2.py (novo arquivo de teste apenas)"],
+  "success_rate": {"backend": "100% (13/13)", "frontend": "100% (2/2)"},
+  "seed_data_creation": "Usuários TEST_P2 (test_p2_*@lmp-qa-invalid.com, delivered+p2*@resend.dev, test_p2ui_*@lmp-qa-invalid.com) e seus códigos; todos apagados por id/email exato. Admin intocado (email_verified=true).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: cd /app/backend && python -m pytest tests/test_jwt_secret_p2.py -v (pytest-xdist not installed here, so no -n). The tests never print the JWT key. For UI register flows run tests/qa_code_inject.py <email> verify 240 wait in the background before submitting the form."
+}

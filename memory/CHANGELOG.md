@@ -447,3 +447,8 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 - Nova tela app/verify-code.tsx; guarda nas abas.
 - Prompt 1 ajustes: emailer.py usa Resend próprio (RESEND_API_KEY + EMAIL_FROM) quando configurado; admin sem aviso de novo aparelho; e-mail sem diferença de maiúsculas; cadastro com erro genérico REGISTRATION_FAILED; tela do código mostra se o envio falhou; erros visíveis na web; código antigo só é invalidado após envio bem-sucedido.
 - Pendências conhecidas (não corrigir sem pedido): abas piscam antes do redirecionamento; ~0,2s diferença no forgot-password; senha do Face ID no AsyncStorage; contador de tentativas não atômico; PUT /auth/profile sem role; cadastro aceita senha de 1 caractere; busca de e-mail sem caixa lê a coleção toda quando não existe; rótulos das abas cortados na web.
+
+## Dez/2026 - Prompt 2 (chave de login) — SÓ NO PREVIEW
+- config.py sem valor padrão para JWT_SECRET_KEY: servidor não sobe sem ela. Literal removido também de server_original_backup.py (arquivo morto).
+- Chave de teste mantida (decisão do dono). Railway: configurar JWT_SECRET_KEY nova ANTES de publicar.
+- Pendência: create_access_token duplicada (routes/auth e dependencies), mesma chave.

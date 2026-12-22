@@ -18,7 +18,11 @@ db = client[os.environ['DB_NAME']]
 load_engine = create_load_engine(db)
 
 # JWT Configuration
-SECRET_KEY = os.environ.get('JWT_SECRET_KEY', 'your-secret-key-change-in-production')
+# No default on purpose: without JWT_SECRET_KEY the server must not start
+SECRET_KEY = (os.environ.get('JWT_SECRET_KEY') or '').strip()
+if not SECRET_KEY:
+    logging.critical("JWT_SECRET_KEY is not set. The server refuses to start without the login signing key.")
+    raise RuntimeError("JWT_SECRET_KEY is not set. Configure it in the server environment variables.")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
 
