@@ -461,3 +461,8 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 - Removidas POST /subscription/subscribe e /subscription/restore; /subscription/current não cria mais trial (status expired, mesmo formato).
 - subscription.tsx: na web, assinar/restaurar mostra mensagem da App Store.
 - FALHA T5: na web o paywall (components/SubscriptionGuard.tsx) cobre /subscription e seus botões falham sem aviso. Arquivo fora da lista; aguardando decisão do dono.
+
+## Dez/2026 - PRODUÇÃO
+- Dono aplicou no Railway: RESEND_API_KEY, EMAIL_FROM, JWT_SECRET_KEY nova, REVENUECAT_WEBHOOK_SECRET; webhook criado no RevenueCat com a mesma palavra; código dos Prompts 1-4 no GitHub; deploy Railway Active.
+- Prompt 4 FECHADO quanto à segurança de assinatura. Teste 5 (botões de assinatura na web cobertos pelo paywall) DESCARTADO pelo dono: pendência conhecida sem importância (usuário real usa só o app da App Store).
+- Próximo passo: dono toca em Publicar e escolhe envio iOS/TestFlight (versão 1.1.6, build 116/117 via autoIncrement). Não enviar para revisão.

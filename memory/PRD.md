@@ -296,3 +296,6 @@ Constantes legadas de keywords são duplicadas em `utils/gps_session_resolver.py
 - **Épico "Speed & Metabolic Load"**: Fase 2 (Import) ✅, Fase 3 (Tabela Analítica Team) ✅ APROVADA, Fase 4 (Dashboard Overview Layer) ✅ implementada — aguardando aprovação do checkpoint. Fase 5 (regressão final) pendente.
 - **Dívida técnica registrada**: `backend/models/dashboard_models.py` é duplicado morto de `TeamTableRow` (definido localmente em `routes/dashboard/routes.py`). NÃO remover agora (decisão do usuário) — remover em limpeza futura.
 - Detalhes completos em CHANGELOG.md.
+
+## Status Dez/2026
+- Prompts de segurança 1-4 fechados e em produção (Railway). Pendente: build iOS TestFlight pelo botão Publicar; compra sandbox do dono.
