@@ -41,6 +41,9 @@ export default function Register() {
   const [isLoading, setIsLoading] = useState(false);
   const { register } = useAuth();
   const { t, locale } = useLanguage();
+  const passwordRuleText = locale?.startsWith('pt')
+    ? 'A senha precisa ter pelo menos 6 caracteres, com pelo menos uma letra e um número. Símbolos são opcionais.'
+    : 'Password must have at least 6 characters, with at least one letter and one number. Symbols are optional.';
   const router = useRouter();
 
   const handleRegister = async () => {
@@ -54,8 +57,9 @@ export default function Register() {
       return;
     }
 
-    if (password.length < 6) {
-      showAlert(t('common.error'), t('auth.passwordMinLength'));
+    // Same rule as password reset: 6+ characters, at least one letter and one number
+    if (password.length < 6 || !/[A-Za-zÀ-ÿ]/.test(password) || !/\d/.test(password)) {
+      showAlert(t('common.error'), passwordRuleText);
       return;
     }
 
@@ -73,7 +77,9 @@ export default function Register() {
       // Generic answer: never tells whether the email already has an account
       showAlert(
         t('common.error'),
-        error.message === 'REGISTRATION_FAILED'
+        error.message === 'WEAK_PASSWORD'
+          ? passwordRuleText
+          : error.message === 'REGISTRATION_FAILED'
           ? (locale?.startsWith('pt')
               ? 'Não foi possível criar a conta com esses dados. Se você já tem conta, use Entrar ou Esqueceu a senha.'
               : 'We could not create an account with these details. If you already have an account, use Login or Forgot password.')

@@ -1,0 +1,45 @@
+{
+  "summary": "Regressão final PROMPT 1 (códigos de 6 dígitos). Backend: 26/27 PASS (v2 16/17, v3 10/10). Frontend: F1-F7 todos PASS (viewport 390x844). Única falha: B6 – a 2ª chamada imediata de forgot-password difere entre e-mail existente (200, quando o envio em background falha) e e-mail inexistente (429 CODE_RECENTLY_SENT) => oráculo de enumeração de contas quando o provedor falha/limita. Resultado por item: B1 PASS | B2 PASS | B3 PASS | B4 PASS (cooldown após envio real p/ delivered@resend.dev, 6º envio 429 TOO_MANY_REQUESTS, falha => send_failed/used sem cooldown) | B5 PASS | B6 FAIL (1ª chamada idêntica PASS; 2ª chamada difere) | B7 PASS | B8 PASS | B9 PASS (admin sem e-mail de novo aparelho; usuário normal recebe) | B10 PASS | N1 PASS | N2 PASS | N3 PASS | N4 PASS | N5 PASS (abcdef/123456/abc12 -> 400 WEAK_PASSWORD; abc123/Abc12! OK; reset fraco não consome o código, attempts=0; login com senha antiga fraca OK) | N6 PASS (20 requisições paralelas: attempts=5, used=true em reset e confirm; código correto depois falha) | F1 PASS | F2 PASS (subtítulo verdadeiro 'We could not send the code right now', avisos inline verify-notice, código válido -> /athletes) | F3 PASS | F4 PASS | F5 PASS | F6 PASS | F7 PASS (diálogo no register e verify-notice no modo reset com a regra completa). Nenhum arquivo do app foi modificado; senha do admin não alterada; todos os dados TEST_ limpos.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/forgot-password", "issue": "B6 enumeration oracle: after a 1st call, an immediate 2nd call returns 200 for an EXISTING account whose background send failed (doc send_failed=true is excluded from cooldown) but 429 CODE_RECENTLY_SENT for an UNKNOWN email (placeholder doc has no send_failed). Reproduced deterministically whenever the provider rejects/throttles (repro: /app/backend/tests/qa_b6_enum_repro.py). Reference: /app/backend/routes/auth/routes.py:725-732 + 755-758"},
+      {"endpoint": "POST /api/auth/send-verification-code", "issue": "When the provider throttles, the provider message leaks as detail ('Too many emails, try again in a few minutes', 429) instead of an app code; UI handles it generically as tooMany (OK). Email routes return no email_id (by design: CODE_SENT / IF_ACCOUNT_EXISTS_CODE_SENT)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Paywall modal after first login (web preview)", "issues": ["Shows 'Then: Unavailable/month' – store price not available on web; consider a fallback price text (low priority, outside PROMPT 1 scope)"]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_email_codes_auth_v2.py",
+    "/app/backend/tests/test_email_codes_auth_v3.py",
+    "/app/backend/tests/qa_b6_enum_repro.py",
+    "/app/backend/tests/qa_ui_it45.py",
+    "/app/test_reports/pytest/pytest_it45_v2.xml",
+    "/app/test_reports/pytest/pytest_it45_v3.xml"
+  ],
+  "action_items": [
+    "B6: make forgot-password (background=True) cooldown independent of delivery outcome, e.g. in _issue_code when background=True do not exclude send_failed docs from the cooldown lookup (or count the placeholder and failed docs the same way), so existing vs unknown emails always get the same 2nd-call answer"
+  ],
+  "critical_code_review_comments": [
+    "routes/auth/routes.py is 897 lines (>700) and still contains many duplicated non-auth models (GPSData, BodyComposition, Subscription...) that also live in models/shared.py – split/clean up",
+    "Client password check in verify-code.tsx uses /[A-Za-zÀ-ÿ]/ while server uses str.isalpha() (any Unicode letter) – tiny mismatch, harmless",
+    "_consume_code atomic reservation via find_one_and_update verified correct under 20 parallel requests"
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_email_codes_auth_v3.py (new)",
+    "/app/backend/tests/qa_b6_enum_repro.py (new)",
+    "/app/backend/tests/qa_ui_it45.py (new)"
+  ],
+  "success_rate": {"backend": "96% (26/27)", "frontend": "100% (7/7)"},
+  "seed_data_creation": "Only TEST_ users/code docs on @lmp-qa-invalid.com and delivered+lmpqa*@resend.dev; all deleted by id/exact email. Admin: only device login entries (expected), password untouched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "No pytest.ini/xdist in /app/backend – run pytest without -n. Run v2 and v3 in separate invocations (in-process tests use own event loop). Provider throttles after ~10 sends/10 min (B4b skips then; wait ~4 min). Use qa_code_inject.py <email> <purpose> <secs> after2|wait|now in background for UI code flows.",
+  "rca_of_issue": "B6: _issue_code cooldown query uses {send_failed: {$ne: True}}. Existing account -> real code doc, background send fails -> marked send_failed -> ignored by cooldown -> 2nd call 200. Unknown email -> placeholder doc (code_hash None, used True, no send_failed) -> counted by cooldown -> 2nd call 429. Repro: register TEST user, wait 65s, forgot-password x2 for it and for an unknown email on an undeliverable domain."
+}

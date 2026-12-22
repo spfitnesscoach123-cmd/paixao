@@ -465,6 +465,9 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
 @router.post("/auth/register", response_model=TokenResponse)
 async def register(user_data: UserRegister):
     email = _normalize_email(user_data.email)
+    # Same password rule as password reset (existing accounts are not affected at login)
+    if not _password_ok(user_data.password):
+        raise HTTPException(status_code=400, detail="WEAK_PASSWORD")
     # Check if user exists (case-insensitive). Generic answer: never confirm the email has an account
     existing_user = await _find_user_by_email(email)
     if existing_user:
@@ -694,6 +697,12 @@ def _normalize_email(email: str) -> str:
     return (email or "").strip().lower()
 
 
+def _password_ok(password: str) -> bool:
+    """At least 6 characters, with at least one letter and one number (symbols optional)."""
+    p = password or ""
+    return len(p) >= 6 and any(ch.isalpha() for ch in p) and any(ch.isdigit() for ch in p)
+
+
 async def _find_user_by_email(email: str) -> Optional[dict]:
     """Case-insensitive lookup so 'Ana@X.com' and 'ana@x.com' are the same account.
     Existing accounts stored with capitals keep working without any data change."""
@@ -775,15 +784,22 @@ async def _consume_code(email: str, purpose: str, code: str) -> bool:
     )
     if not doc or doc["expires_at"] < now or doc.get("attempts", 0) >= CODE_MAX_ATTEMPTS:
         return False
+    # Reserve one attempt atomically: parallel requests can never exceed the limit
+    reserved = await db.email_codes.find_one_and_update(
+        {"_id": doc["_id"], "used": False, "attempts": {"$lt": CODE_MAX_ATTEMPTS}},
+        {"$inc": {"attempts": 1}},
+        return_document=True,
+    )
+    if not reserved:
+        return False
     code = (code or "").strip()
     ok = len(code) == 6 and code.isdigit() and bcrypt.checkpw(code.encode(), doc["code_hash"].encode())
     if not ok:
-        attempts = doc.get("attempts", 0) + 1
-        update = {"$set": {"attempts": attempts}}
-        if attempts >= CODE_MAX_ATTEMPTS:
-            update["$set"]["used"] = True
-            update["$set"]["invalidated_at"] = now
-        await db.email_codes.update_one({"_id": doc["_id"]}, update)
+        if reserved.get("attempts", 0) >= CODE_MAX_ATTEMPTS:
+            await db.email_codes.update_one(
+                {"_id": doc["_id"]},
+                {"$set": {"used": True, "invalidated_at": now}}
+            )
         return False
     res = await db.email_codes.update_one(
         {"_id": doc["_id"], "used": False},
@@ -856,8 +872,8 @@ async def forgot_password(request: ForgotPasswordRequest):
 async def reset_password(request: ResetPasswordRequest):
     """Change the password with a valid reset code. Signs out every device."""
     email = _normalize_email(request.email)
-    if len(request.new_password or "") < 6:
-        raise HTTPException(status_code=400, detail="PASSWORD_TOO_SHORT")
+    if not _password_ok(request.new_password):
+        raise HTTPException(status_code=400, detail="WEAK_PASSWORD")
     user = await _find_user_by_email(email)
     if not user or not await _consume_code(email, "reset", request.code):
         raise HTTPException(status_code=400, detail=GENERIC_CODE_ERROR)

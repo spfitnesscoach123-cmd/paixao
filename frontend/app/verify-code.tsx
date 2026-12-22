@@ -44,7 +44,7 @@ const TEXTS = {
     sendFailed: 'Não foi possível enviar o código agora. Tente de novo em instantes.',
     codeLength: 'Digite os 6 números do código.',
     passwordsDontMatch: 'As senhas não coincidem.',
-    passwordMin: 'A senha precisa ter pelo menos 6 caracteres.',
+    passwordMin: 'A senha precisa ter pelo menos 6 caracteres, com pelo menos uma letra e um número. Símbolos são opcionais.',
     resetDone: 'Senha trocada. Todos os aparelhos foram desconectados. Entre com a nova senha.',
     support: 'Precisa de ajuda? Fale com o suporte:',
     otherAccount: 'Entrar com outra conta',
@@ -71,7 +71,7 @@ const TEXTS = {
     sendFailed: 'Could not send the code right now. Try again shortly.',
     codeLength: 'Type the 6 numbers of the code.',
     passwordsDontMatch: 'Passwords do not match.',
-    passwordMin: 'Password must be at least 6 characters.',
+    passwordMin: 'Password must have at least 6 characters, with at least one letter and one number. Symbols are optional.',
     resetDone: 'Password changed. All devices were signed out. Sign in with the new password.',
     support: 'Need help? Contact support:',
     otherAccount: 'Sign in with another account',
@@ -149,7 +149,7 @@ export default function VerifyCode() {
       return;
     }
     if (mode === 'reset') {
-      if (newPassword.length < 6) {
+      if (newPassword.length < 6 || !/[A-Za-zÀ-ÿ]/.test(newPassword) || !/\d/.test(newPassword)) {
         setNotice({ type: 'error', text: tx.passwordMin });
         return;
       }
@@ -179,7 +179,10 @@ export default function VerifyCode() {
       }
     } catch (error: any) {
       const st = error.response?.status;
-      setNotice({ type: 'error', text: st === 429 ? tx.tooMany : tx.invalidCode });
+      setNotice({
+        type: 'error',
+        text: st === 429 ? tx.tooMany : error.response?.data?.detail === 'WEAK_PASSWORD' ? tx.passwordMin : tx.invalidCode,
+      });
     } finally {
       setIsLoading(false);
     }
