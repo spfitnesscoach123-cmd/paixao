@@ -1,0 +1,34 @@
+{
+  "summary": "PROMPT 3 (webhook RevenueCat fail-closed). Backend: 10/10 testes pedidos PASSARAM em tests/test_revenuecat_webhook_p3.py. Também rodei 1 teste extra de observação (OBS), que FALHOU por causa de uma lógica antiga, não por esta mudança. Um segundo servidor uvicorn rodou na porta 8056 com um segredo aleatório (secrets.token_urlsafe(48)) passado só pelo ambiente do subprocesso. O processo foi encerrado no fim. O segredo não foi impresso nem gravado em nenhum lugar, e o teste confirmou que ele não aparece no log do 8056 nem nas respostas. Nenhum arquivo da aplicação nem o .env foi modificado. O admin não foi alterado. Resultado por item: T1 PASS, T2 PASS, T3 PASS, T4 PASS, T5 PASS, T6 PENDENTE.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/subscription/current", "issue": "PRÉ-EXISTENTE (não é regressão do Prompt 3). Se o usuário já tem a assinatura trial padrão (criada na primeira chamada de /subscription/current) e depois recebe INITIAL_PURCHASE via webhook, /subscription/current continua retornando plan=free_trial/status=trial, embora exista um doc source=revenuecat status=active plan=pro. A causa é find_one({user_id, status in [active, trial]}) sem ordenação nem prioridade (routes/subscriptions/routes.py:89), e handle_initial_purchase não cancela o trial. /subscription/revenuecat-status mostra is_active=true corretamente. O impacto no app é baixo: o frontend não chama /subscription/current e usa o SDK do RevenueCat."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": [], "react_native_issues": []},
+  "checks": {
+    "T1": "PASS. Na porta 8056, com 'Bearer <segredo>': INITIAL_PURCHASE de um usuário TEST novo e verificado (app_user_id = id do usuário em db.users) -> 200 {status: success}. Um único doc em db.subscriptions (source=revenuecat, plan=pro, status=active). Um único webhook_events com processed=true. /subscription/current -> plan=pro/active. /subscription/revenuecat-status -> is_active=true. Com o segredo sem o prefixo 'Bearer ' -> 200 success, assinatura ativa.",
+    "T2": "PASS. Na porta 8056, todas estas variantes -> 401 {detail: Unauthorized}: sem header, header vazio, 'Bearer ' vazio, segredo errado do mesmo tamanho (com e sem Bearer), segredo menos 1 caractere, segredo mais 1 caractere, valor curto aleatório e 'Basic <segredo>'. O usuário ficou sem nenhuma assinatura e nenhum webhook_events foi gravado. O mesmo event id recusado é depois processado normalmente com o segredo correto, o que prova que a recusa não grava nada. CANCELLATION com segredo errado não alterou a assinatura ativa do usuário do T1 (continua active).",
+    "T3": "PASS. Na porta 8001/URL pública (sem segredo configurado): INITIAL_PURCHASE, RENEWAL e UNCANCELLATION x 11 variantes de header (sem header, '', 'Bearer ', 'Bearer', 'bearer  ', Bearer aleatório, valor aleatório, 'Bearer null', 'Bearer undefined' e o próprio segredo do 8056 com e sem Bearer) -> todos 401 Unauthorized. Nenhuma assinatura e nenhum webhook_events criados. O log do backend mostra 'RevenueCat webhook secret not configured: rejecting event'.",
+    "T4": "PASS. Reenviei o mesmo event id aceito no 8056, com e sem o prefixo Bearer -> 200 {status: duplicate, message: Event already processed}. Continua 1 único registro em webhook_events e 1 único doc de assinatura, com updated_at inalterado (sem processamento duplo).",
+    "T5": "PASS. Login do admin 200 e /api/athletes 200 (lista). Prompt 1: register -> /athletes 403 -> código 123456 -> confirm-email 200 (email_verified=true) -> /athletes 200. Prompt 2: uvicorn com JWT_SECRET_KEY='' sai com exit!=0, mostra 'JWT_SECRET_KEY is not set' e não chega a 'Application startup complete'.",
+    "T6": "PENDENTE (não tentado, conforme pedido): evento real do sandbox do RevenueCat e compra sandbox do dono no app.",
+    "OBS": "FAIL informativo (lógica pré-existente, fora do escopo do Prompt 3): compra via webhook depois do trial padrão -> /subscription/current continua mostrando free_trial."
+  },
+  "test_report_links": ["/app/backend/tests/test_revenuecat_webhook_p3.py", "/app/test_reports/pytest/pytest_it48_p3.xml"],
+  "action_items": [
+    "Opcional (pré-existente, baixa prioridade): em handle_initial_purchase, cancelar/expirar os docs trial do usuário. Outra opção é /subscription/current priorizar source=revenuecat/status=active."
+  ],
+  "critical_code_review_comments": [
+    "Código morto: em routes/subscriptions/routes.py:361, REVENUECAT_WEBHOOK_SECRET = os.environ.get(..., '') no nível do módulo, e o mesmo nome é importado do config.py (linha 27, config.py:63). Nenhum dos dois é usado pela verificação, que lê o env no momento da requisição. Vale remover para não induzir uso futuro do valor congelado/vazio.",
+    "A verificação está correta: segredo vazio ou só espaços -> recusa; hmac.compare_digest sobre bytes; o prefixo 'Bearer ' é aceito sem diferenciar maiúsculas/minúsculas; o handler sempre exige autenticação antes de qualquer acesso ao DB.",
+    "Observação: a auth é verificada depois da validação do corpo pelo Pydantic. Um payload inválido sem auth recebe 422 em vez de 401. Isso não vaza dados nem grava nada no DB (só aponta o formato esperado)."
+  ],
+  "updated_files": ["/app/backend/tests/test_revenuecat_webhook_p3.py (novo arquivo de teste apenas)"],
+  "success_rate": {"backend": "100% (10/10 testes pedidos); 1 teste extra informativo falhou (lógica pré-existente)", "frontend": "não testado (somente backend pedido)"},
+  "seed_data_creation": "Usuários TEST_P3 (test_p3_*@lmp-qa-invalid.com), seus email_codes, assinaturas por user_id e webhook_events com ids TEST_P3_*. Tudo foi apagado por id/email exato; conferido depois: 0 restantes. Admin intocado (email_verified=true). Observação: o envio de e-mail no register atingiu o limite ('Too many emails'), o que é esperado; os códigos foram inseridos direto no DB.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Rodar: cd /app/backend && python -m pytest tests/test_revenuecat_webhook_p3.py -v (sem xdist). A fixture sobe o uvicorn na porta 8056 com um segredo aleatório via env do subprocesso, nunca imprime o segredo e faz a limpeza por ids exatos. A ordem dos testes importa (T2b e T4 usam o estado do T1a)."
+}

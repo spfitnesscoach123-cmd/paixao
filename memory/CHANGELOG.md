@@ -452,3 +452,7 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 - config.py sem valor padrão para JWT_SECRET_KEY: servidor não sobe sem ela. Literal removido também de server_original_backup.py (arquivo morto).
 - Chave de teste mantida (decisão do dono). Railway: configurar JWT_SECRET_KEY nova ANTES de publicar.
 - Pendência: create_access_token duplicada (routes/auth e dependencies), mesma chave.
+
+## Dez/2026 - Prompt 3 (webhook RevenueCat) — SÓ NO PREVIEW
+- verify_revenuecat_webhook fail-closed, lê REVENUECAT_WEBHOOK_SECRET a cada pedido, hmac.compare_digest; handler sempre exige autorização (401).
+- Pendências: trial padrão + compra via webhook -> /subscription/current pode mostrar trial (Prompt 4); variável REVENUECAT_WEBHOOK_SECRET lida no topo do módulo e no config sem uso; corpo inválido sem autorização dá 422 antes de 401; server_original_backup.py (morto) tem código antigo do webhook.

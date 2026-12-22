@@ -7,6 +7,7 @@ from bson import ObjectId
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 import os
+import hmac
 import logging
 import statistics
 import math
@@ -382,16 +383,19 @@ class RevenueCatWebhookPayload(BaseModel):
     id: str  # Unique event ID
 
 async def verify_revenuecat_webhook(authorization: Optional[str]) -> bool:
-    """Verify webhook authenticity using authorization header"""
-    if not REVENUECAT_WEBHOOK_SECRET:
-        logging.warning("RevenueCat webhook secret not configured")
-        return True  # Allow in development if not configured
-    
+    """Verify webhook authenticity using the authorization header.
+    Fail-closed: without a configured secret, no event is accepted."""
+    secret = (os.environ.get('REVENUECAT_WEBHOOK_SECRET') or '').strip()
+    if not secret:
+        logging.error("RevenueCat webhook secret not configured: rejecting event")
+        return False
     if not authorization:
         return False
-    
-    expected = f"Bearer {REVENUECAT_WEBHOOK_SECRET}"
-    return authorization == expected
+    # Constant-time comparison (accepts the value with or without the "Bearer " prefix)
+    provided = authorization.strip()
+    if provided.lower().startswith("bearer "):
+        provided = provided[7:].strip()
+    return hmac.compare_digest(provided.encode(), secret.encode())
 
 @router.post("/webhooks/revenuecat")
 async def handle_revenuecat_webhook(
@@ -410,9 +414,9 @@ async def handle_revenuecat_webhook(
     - UNCANCELLATION: User resubscribed
     - PRODUCT_CHANGE: User changed plan
     """
-    # Verify webhook authenticity
-    if REVENUECAT_WEBHOOK_SECRET and not await verify_revenuecat_webhook(authorization):
-        logging.warning(f"RevenueCat webhook: Invalid authorization")
+    # Verify webhook authenticity: always required (no secret configured = everything refused)
+    if not await verify_revenuecat_webhook(authorization):
+        logging.warning("RevenueCat webhook: Invalid or missing authorization, event refused")
         raise HTTPException(status_code=401, detail="Unauthorized")
     
     event = payload.event
