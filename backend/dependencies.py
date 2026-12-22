@@ -38,7 +38,9 @@ def create_access_token(data: dict) -> str:
     return encoded_jwt
 
 
-async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+async def resolve_user(credentials: HTTPAuthorizationCredentials, require_verified: bool = True) -> dict:
+    """Decode the token, check it was not revoked (password change) and, by default,
+    that the account email is confirmed."""
     try:
         token = credentials.credentials
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -54,6 +56,17 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User not found"
             )
+        # Tokens issued before the last password change are no longer valid
+        if payload.get("tv", 0) != user.get("token_version", 0):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session expired"
+            )
+        if require_verified and user.get("email_verified") is not True:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="EMAIL_NOT_VERIFIED"
+            )
         user["_id"] = str(user["_id"])
         return user
     except jwt.ExpiredSignatureError:
@@ -66,3 +79,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials"
         )
+
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+    return await resolve_user(credentials, require_verified=True)

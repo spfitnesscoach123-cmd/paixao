@@ -58,7 +58,8 @@ export default function Register() {
     setIsLoading(true);
     try {
       await register(email, password, name);
-      router.replace('/(tabs)/athletes');
+      // The confirmation code was already emailed by the server
+      router.replace('/verify-code?mode=verify&sent=1');
     } catch (error: any) {
       Alert.alert(t('common.error'), error.message);
     } finally {
@@ -114,6 +115,7 @@ export default function Register() {
                 placeholderTextColor={colors.text.tertiary}
                 value={name}
                 onChangeText={setName}
+                testID="register-name-input"
                 autoCapitalize="words"
               />
             </View>
@@ -126,6 +128,7 @@ export default function Register() {
                 placeholderTextColor={colors.text.tertiary}
                 value={email}
                 onChangeText={setEmail}
+                testID="register-email-input"
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoComplete="email"
@@ -140,6 +143,7 @@ export default function Register() {
                 placeholderTextColor={colors.text.tertiary}
                 value={password}
                 onChangeText={setPassword}
+                testID="register-password-input"
                 secureTextEntry
                 autoCapitalize="none"
               />
@@ -153,6 +157,7 @@ export default function Register() {
                 placeholderTextColor={colors.text.tertiary}
                 value={confirmPassword}
                 onChangeText={setConfirmPassword}
+                testID="register-confirm-password-input"
                 secureTextEntry
                 autoCapitalize="none"
               />
@@ -163,6 +168,7 @@ export default function Register() {
               <TouchableOpacity
                 style={styles.checkbox}
                 onPress={() => setAcceptedTerms(!acceptedTerms)}
+                testID="register-terms-checkbox"
               >
                 <Ionicons
                   name={acceptedTerms ? 'checkbox' : 'square-outline'}
@@ -187,6 +193,7 @@ export default function Register() {
             <TouchableOpacity
               style={[styles.button, !acceptedTerms && styles.buttonDisabled]}
               onPress={handleRegister}
+              testID="register-submit-button"
               disabled={isLoading || !acceptedTerms}
               activeOpacity={0.8}
             >

@@ -6,6 +6,7 @@ export interface User {
   pro_access_override?: boolean; // Override permanente de acesso PRO
   account_deletion_status?: 'ACTIVE' | 'PENDING' | 'DELETED'; // Status de exclusão da conta
   deletion_scheduled_for?: string | null; // Data agendada para exclusão (ISO string)
+  email_verified?: boolean; // E-mail confirmado com código de 6 dígitos
   created_at: string;
 }
 

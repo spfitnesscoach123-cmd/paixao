@@ -38,8 +38,10 @@ interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, name: string) => Promise<void>;
+  needsVerification: boolean;
+  login: (email: string, password: string) => Promise<User>;
+  register: (email: string, password: string, name: string) => Promise<User>;
+  setVerifiedUser: (user: User) => void;
   logout: () => Promise<void>;
   updateProfile: (name: string) => Promise<void>;
 }
@@ -54,6 +56,21 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     checkAuthStatus();
   }, []);
+
+  // Session revoked on the server (e.g. password changed on another device): sign out here too
+  useEffect(() => {
+    const id = api.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (error.response?.status === 401 && error.config?.headers?.Authorization) {
+          setUser(null);
+          queryClient.clear();
+        }
+        return Promise.reject(error);
+      }
+    );
+    return () => api.interceptors.response.eject(id);
+  }, [queryClient]);
 
   const checkAuthStatus = async () => {
     try {
@@ -94,6 +111,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       });
       await storage.setItem('access_token', response.data.access_token);
       setUser(response.data.user);
+      return response.data.user;
     } catch (error: any) {
       // Handle device limit error specifically
       if (error.response?.data?.detail === 'DEVICE_LIMIT_REACHED') {
@@ -119,6 +137,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       });
       await storage.setItem('access_token', response.data.access_token);
       setUser(response.data.user);
+      return response.data.user;
     } catch (error: any) {
       throw new Error(error.response?.data?.detail || 'Registration failed');
     }
@@ -169,9 +188,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       value={{
         user,
         isLoading,
-        isAuthenticated: !!user,
+        // Only a confirmed email unlocks the app
+        isAuthenticated: !!user && user.email_verified === true,
+        needsVerification: !!user && user.email_verified !== true,
         login,
         register,
+        setVerifiedUser: setUser,
         logout,
         updateProfile,
       }}

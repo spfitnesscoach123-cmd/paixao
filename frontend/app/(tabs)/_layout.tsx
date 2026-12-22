@@ -1,12 +1,19 @@
 import React from 'react';
-import { Tabs } from 'expo-router';
+import { Tabs, Redirect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useAuth } from '../../contexts/AuthContext';
 
 export default function TabsLayout() {
   const { t } = useLanguage();
   const { colors } = useTheme();
+  const { needsVerification } = useAuth();
+  
+  // Account without a confirmed email cannot open the app area
+  if (needsVerification) {
+    return <Redirect href={'/verify-code?mode=verify' as any} />;
+  }
   
   return (
     <Tabs

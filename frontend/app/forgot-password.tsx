@@ -25,13 +25,10 @@ export default function ForgotPassword() {
 
   const { t } = useLanguage();
   const [email, setEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [step, setStep] = useState<'email' | 'reset'>('email');
   const router = useRouter();
 
-  const handleVerifyEmail = async () => {
+  const handleSendCode = async () => {
     if (!email) {
       Alert.alert(t('common.error'), t('auth.fillAllFields'));
       return;
@@ -39,52 +36,11 @@ export default function ForgotPassword() {
 
     setIsLoading(true);
     try {
-      // Verify if email exists
-      const response = await api.post('/auth/verify-email', { email });
-      if (response.data.exists) {
-        setStep('reset');
-        Alert.alert(t('auth.emailVerified'), t('auth.setNewPassword'));
-      } else {
-        Alert.alert(t('common.error'), t('auth.invalidCredentials'));
-      }
+      // Same answer whether or not the email has an account
+      await api.post('/auth/forgot-password', { email: email.trim() });
+      router.push({ pathname: '/verify-code', params: { mode: 'reset', email: email.trim() } } as any);
     } catch (error: any) {
-      // If endpoint doesn't exist, proceed anyway for demo
-      setStep('reset');
-      Alert.alert(t('common.warning'), t('auth.setNewPassword'));
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleResetPassword = async () => {
-    if (!newPassword || !confirmPassword) {
-      Alert.alert(t('common.error'), t('auth.fillAllFields'));
-      return;
-    }
-
-    if (newPassword !== confirmPassword) {
-      Alert.alert(t('common.error'), t('auth.passwordsDoNotMatch'));
-      return;
-    }
-
-    if (newPassword.length < 6) {
-      Alert.alert(t('common.error'), t('auth.passwordMinLength'));
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      await api.post('/auth/reset-password', {
-        email,
-        new_password: newPassword,
-      });
-      Alert.alert(
-        t('auth.passwordResetSuccess'),
-        t('auth.passwordResetSuccess'),
-        [{ text: 'OK', onPress: () => router.replace('/login') }]
-      );
-    } catch (error: any) {
-      Alert.alert(t('common.error'), error.response?.data?.detail || t('common.tryAgain'));
+      Alert.alert(t('common.error'), t('common.tryAgain'));
     } finally {
       setIsLoading(false);
     }
@@ -120,122 +76,53 @@ export default function ForgotPassword() {
               </LinearGradient>
             </View>
             <Text style={styles.title}>
-              {step === 'email' ? t('auth.recoverPassword') : t('auth.newPassword')}
+              {t('auth.recoverPassword')}
             </Text>
             <Text style={styles.subtitle}>
-              {step === 'email' 
-                ? t('auth.email') 
-                : t('auth.setNewPassword')}
+              {t('auth.email')}
             </Text>
             <View style={styles.spectralLine} />
           </View>
 
           <View style={styles.form}>
-            {step === 'email' ? (
-              <>
-                <View style={[styles.inputContainer, styles.glowEffect]}>
-                  <Ionicons name="mail-outline" size={20} color={colors.accent.primary} style={styles.inputIcon} />
-                  <TextInput
-                    style={styles.input}
-                    placeholder={t('auth.email')}
-                    placeholderTextColor={colors.text.tertiary}
-                    value={email}
-                    onChangeText={setEmail}
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    autoComplete="email"
-                  />
-                </View>
+              <View style={[styles.inputContainer, styles.glowEffect]}>
+                <Ionicons name="mail-outline" size={20} color={colors.accent.primary} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.input}
+                  placeholder={t('auth.email')}
+                  placeholderTextColor={colors.text.tertiary}
+                  value={email}
+                  onChangeText={setEmail}
+                  testID="forgot-email-input"
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoComplete="email"
+                />
+              </View>
 
-                <TouchableOpacity
-                  style={styles.button}
-                  onPress={handleVerifyEmail}
-                  disabled={isLoading}
-                  activeOpacity={0.8}
+              <TouchableOpacity
+                style={styles.button}
+                onPress={handleSendCode}
+                testID="forgot-send-button"
+                disabled={isLoading}
+                activeOpacity={0.8}
+              >
+                <LinearGradient
+                  colors={colors.gradients.primary}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.buttonGradient}
                 >
-                  <LinearGradient
-                    colors={colors.gradients.primary}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={styles.buttonGradient}
-                  >
-                    {isLoading ? (
-                      <ActivityIndicator color="#ffffff" />
-                    ) : (
-                      <>
-                        <Text style={styles.buttonText}>{t('common.send')}</Text>
-                        <Ionicons name="arrow-forward" size={20} color="#ffffff" />
-                      </>
-                    )}
-                  </LinearGradient>
-                </TouchableOpacity>
-              </>
-            ) : (
-              <>
-                <View style={styles.emailConfirm}>
-                  <Ionicons name="checkmark-circle" size={20} color={colors.status.success} />
-                  <Text style={styles.emailConfirmText}>{email}</Text>
-                </View>
-
-                <View style={[styles.inputContainer, styles.glowEffect]}>
-                  <Ionicons name="lock-closed-outline" size={20} color={colors.accent.primary} style={styles.inputIcon} />
-                  <TextInput
-                    style={styles.input}
-                    placeholder={t('auth.newPassword')}
-                    placeholderTextColor={colors.text.tertiary}
-                    value={newPassword}
-                    onChangeText={setNewPassword}
-                    secureTextEntry
-                    autoCapitalize="none"
-                  />
-                </View>
-
-                <View style={[styles.inputContainer, styles.glowEffect]}>
-                  <Ionicons name="shield-checkmark-outline" size={20} color={colors.accent.primary} style={styles.inputIcon} />
-                  <TextInput
-                    style={styles.input}
-                    placeholder={t('auth.confirmPassword')}
-                    placeholderTextColor={colors.text.tertiary}
-                    value={confirmPassword}
-                    onChangeText={setConfirmPassword}
-                    secureTextEntry
-                    autoCapitalize="none"
-                  />
-                </View>
-
-                <TouchableOpacity
-                  style={styles.button}
-                  onPress={handleResetPassword}
-                  disabled={isLoading}
-                  activeOpacity={0.8}
-                >
-                  <LinearGradient
-                    colors={colors.gradients.primary}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={styles.buttonGradient}
-                  >
-                    {isLoading ? (
-                      <ActivityIndicator color="#ffffff" />
-                    ) : (
-                      <>
-                        <Text style={styles.buttonText}>{t('auth.resetPassword')}</Text>
-                        <Ionicons name="checkmark" size={20} color="#ffffff" />
-                      </>
-                    )}
-                  </LinearGradient>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.backToEmail}
-                  onPress={() => setStep('email')}
-                >
-                  <Text style={styles.backToEmailText}>
-                    <Ionicons name="arrow-back" size={14} color={colors.text.secondary} /> {t('common.back')}
-                  </Text>
-                </TouchableOpacity>
-              </>
-            )}
+                  {isLoading ? (
+                    <ActivityIndicator color="#ffffff" />
+                  ) : (
+                    <>
+                      <Text style={styles.buttonText}>{t('common.send')}</Text>
+                      <Ionicons name="arrow-forward" size={20} color="#ffffff" />
+                    </>
+                  )}
+                </LinearGradient>
+              </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.loginLink}

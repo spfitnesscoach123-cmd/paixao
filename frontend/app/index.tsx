@@ -12,13 +12,13 @@ export default function Index() {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, needsVerification, isLoading } = useAuth();
   const [redirectTo, setRedirectTo] = useState<string | null>(null);
   const [isChecking, setIsChecking] = useState(true);
 
   useEffect(() => {
     checkRoleAndRedirect();
-  }, [isAuthenticated, isLoading]);
+  }, [isAuthenticated, needsVerification, isLoading]);
 
   const checkRoleAndRedirect = async () => {
     if (isLoading) return;
@@ -36,6 +36,8 @@ export default function Index() {
       // Role was selected before - check authentication
       if (isAuthenticated) {
         setRedirectTo('/(tabs)/athletes');
+      } else if (needsVerification) {
+        setRedirectTo('/verify-code?mode=verify');
       } else {
         // If role is 'coach', go to login; if 'athlete', go to token entry
         if (roleSelected === 'coach') {

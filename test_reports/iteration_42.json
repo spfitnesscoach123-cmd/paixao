@@ -1,0 +1,53 @@
+{
+  "summary": "Tested PROMPT 1 (6-digit email codes, reset, session invalidation) backend + Expo web UI (390x844). Backend: 9/10 pytest pass (register gate 403 EMAIL_NOT_VERIFIED, /auth/me ok, confirm wrong/right/reuse/expired/5-attempts, 60s cooldown + 5/hour, verify-email removed (404), reset 422/400/valid, token_version invalidates OLD tokens of both devices, old pw fails/new works, legacy user blocked, admin login + new device ok). One real failure: forgot-password leaks account existence when the email provider is rate-limited (existing email -> 429 'Too many emails', unknown email -> 200). Frontend: admin login -> athletes OK; register -> verify-code (title, email, support email, 60s countdown) -> code -> app OK; unverified/legacy login -> verify-code OK; reset-mode screen (code + new + confirm) -> password changed -> login with new password OK. Forgot-password screen blocked (stays on screen) whenever provider returns 429. No deprecated Expo packages detected. No SafeAreaView issues detected.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/auth/forgot-password", "issue": "Account enumeration: for an existing account the provider's 429 ('Too many emails, try again in a few minutes') is re-raised, while a non-existent email always gets 200 IF_ACCOUNT_EXISTS_CODE_SENT. Reproduced: existing -> 429 (0.48s), unknown -> 200 (0.12s). The managed-email limit is ~10 sends/10min app-wide so this is easy to hit. Fix: in forgot_password only re-raise when e.detail == 'TOO_MANY_REQUESTS' (app limiter); swallow every send_email error (422/429/502/503) and return the same 200. Better: send in background (asyncio.create_task) so timing is identical too. Reference: /app/backend/routes/auth/routes.py:812-818", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "_consume_code", "issue": "Attempt counter is read-then-write (find_one, then update_one with attempts+1). Parallel requests can all read attempts=0, so more than 5 guesses fit in one code. Use find_one_and_update with {attempts: {$lt: 5}} + $inc. routes.py:732-755"},
+      {"endpoint": "POST /api/auth/forgot-password", "issue": "Timing gap: existing accounts wait on the provider HTTP call (~0.5s) and unknown emails return in ~0.1s. Small enumeration side channel."},
+      {"endpoint": "global email provider limit", "issue": "App-wide managed email limit (~10/10min) means a few signups/new-device logins block confirmation codes for everyone (provider 429). The code doc is still created and the 60s cooldown starts, but the code never arrives. Could be worth a clearer UI message and/or a retry."},
+      {"endpoint": "PUT /api/auth/profile", "issue": "UserResponse omits role/pro_access_override/account_deletion_status, so after a name update the client state has role='coach' (default). This is old code but a real bug. routes.py:675-681"},
+      {"endpoint": "auth email matching", "issue": "_normalize_email only strips, it does not lowercase. Register/login/forgot are case-sensitive on the local part, so Foo@x.com and foo@x.com are different accounts and the limits are tracked separately."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "forgot-password.tsx handleSendCode", "issue": "When /auth/forgot-password returns 429 (provider limit), the user stays on Recover Password. On web there is no feedback at all because Alert.alert does nothing in react-native-web. The reset code doc WAS created, but the user never reaches the code screen.", "testID": "forgot-send-button", "priority": "HIGH"},
+      {"component": "verify-code.tsx / login / forgot alerts (web)", "issue": "All errors and successes use Alert.alert, which does nothing on web: wrong code, 'too many requests' and 'password changed' are invisible in the web preview. Native is fine. Add an inline error Text for web parity.", "testID": "verify-submit-button", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Unverified user deep-link", "issue": "An unverified (logged-in) user who opens /athletes directly sees the (tabs) UI shell (Operations Hub). The backend blocks the data (403, '0 registered athletes'), but (tabs)/_layout.tsx has no guard for needsVerification/isAuthenticated. Add a Redirect to /verify-code?mode=verify in the tabs layout.", "affected_testIDs": []}
+    ],
+    "design_issues": [
+      {"screen": "verify-code / forgot-password / login", "issues": ["iconGlow wrapper draws a dark square behind the round gradient icon on web (shadow on a square View); the same thing shows on the login logo", "Code input placeholder uses letterSpacing 6, so the placeholder text '6-digit code' looks stretched"]},
+      {"screen": "(tabs) bottom bar", "issues": ["Tab labels are clipped at the bottom at 390x844 ('Periodiza', 'Dashboard' cut off). This was already there."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_email_codes_auth.py", "/app/test_reports/pytest/pytest_email_codes.xml", "/app/backend/tests/qa_code_watcher.py", "/app/backend/tests/qa_user_helper.py", "/app/backend/tests/qa_misc_helper.py"],
+  "action_items": [
+    "HIGH: forgot_password must return the identical 200 for existing accounts even when send_email raises 429/422/502/503 (re-raise only the app limiter detail TOO_MANY_REQUESTS). Ideally send in the background for equal timing.",
+    "HIGH: forgot-password.tsx should go to verify-code even after a provider error (or show an inline message). On web, Alert.alert is invisible.",
+    "MEDIUM: add a verification guard in app/(tabs)/_layout.tsx (redirect needsVerification -> /verify-code?mode=verify, unauthenticated -> /login)",
+    "MEDIUM: make _consume_code attempts atomic (find_one_and_update with attempts<$5 and $inc)",
+    "LOW: show inline error/success Text on verify-code.tsx for web (Alert.alert does nothing on react-native-web)",
+    "LOW: update_profile should return role/pro_access_override/account_deletion_status",
+    "LOW: biometric login keeps the plaintext password in AsyncStorage; after a reset it holds the stale password (clear it on reset/401, and use SecureStore on native)"
+  ],
+  "critical_code_review_comments": [
+    "routes/auth/routes.py is ~850 lines and redefines PyObjectId/hash_password/verify_password/create_access_token/get_current_user/MAX_DEVICES_PER_USER that already exist in dependencies.py/config.py (DRY).",
+    "Email templates OK: no href/src, no form/input, footer names 'LoadManager Pro'. No route accepts to/subject/html from the body (extra fields ignored, verified).",
+    "Codes: secrets.randbelow, bcrypt hash only (no plaintext stored), 15 min TTL, single-use, older codes invalidated on reissue. All verified.",
+    "AuthContext 401 interceptor clears user state but not the stored token (it is cleaned up on the next checkAuthStatus). Minor.",
+    "POST /auth/register still returns 'Email already registered' (an existence leak that comes with signup; acceptable but worth noting)."
+  ],
+  "updated_files": ["/app/frontend/app/login.tsx (testIDs login-email-input, login-password-input)", "/app/frontend/app/register.tsx (testIDs register-*)", "/app/frontend/app/forgot-password.tsx (testIDs forgot-email-input, forgot-send-button)", "/app/backend/tests/test_email_codes_auth.py (new)", "/app/backend/tests/qa_*.py (QA helpers)"],
+  "success_rate": {"backend": "90% (9/10; forgot-password enumeration under provider 429)", "frontend": "85% (all 4 flows work; forgot screen blocked under provider 429; tabs not guarded for unverified users)"},
+  "seed_data_creation": "Created TEST_ users on @lmp-qa-invalid.com plus one delivered+...@resend.dev. All were deleted by id/email along with their email_codes. Admin: added a QA device and removed it via DELETE /auth/devices. Admin password was not touched.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run pytest WITHOUT -n (xdist not installed): python -m pytest tests/test_email_codes_auth.py. The managed email provider allows ~10 sends/10min; after that send_email raises 429 'Too many emails...', which is different from the app limiter's 'TOO_MANY_REQUESTS'. Use qa_code_watcher.py <email> <verify|reset> <secs> in the background to patch new code docs to 123456 during UI tests. Set localStorage role_selected='coach' before testing root redirects.",
+  "rca_of_issue": "forgot-password enumeration: _issue_code inserts the code doc and then awaits send_email. For a real account the provider 429 becomes HTTPException(429), and forgot_password re-raises every 429. Unknown emails skip sending, so they always get 200. Repro: send a few emails to hit the provider limit, then POST forgot-password with an existing email (429) and with an unknown email (200)."
+}

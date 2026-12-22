@@ -438,3 +438,10 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 
 ## Dez/2026 - Versionamento iOS
 - Mantido appVersionSource: local + autoIncrement: true (production). Base 1.1.6 / build 116; EAS incrementa o build automaticamente a cada build de produção, usuário pode ajustar manualmente.
+
+## Dez/2026 - Prompt 1 Segurança (códigos de 6 dígitos) — SÓ NO PREVIEW, NÃO PUBLICADO
+- Novas rotas: /auth/send-verification-code, /auth/confirm-email, /auth/forgot-password; /auth/reset-password agora exige código; /auth/verify-email removida.
+- users.email_verified (contas sem campo = não confirmadas), users.token_version (troca de senha invalida tokens; claim "tv").
+- dependencies.resolve_user: bloqueia rotas (403 EMAIL_NOT_VERIFIED) até confirmar; rotas /auth/* liberadas.
+- Email via Emergent managed (emailer.py/email_guard.py). Railway NÃO tem EMERGENT_EMAIL_KEY — não publicar no Railway antes de resolver o envio de e-mail lá.
+- Nova tela app/verify-code.tsx; guarda nas abas.

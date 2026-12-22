@@ -76,8 +76,8 @@ export default function Login() {
 
         if (savedEmail && savedPassword) {
           try {
-            await login(savedEmail, savedPassword);
-            router.replace('/(tabs)/athletes');
+            const loggedUser = await login(savedEmail, savedPassword);
+            router.replace(loggedUser.email_verified ? '/(tabs)/athletes' : '/verify-code?mode=verify');
           } catch (error: any) {
             Alert.alert(t('common.error'), t('auth.invalidCredentials'));
             // Clear invalid credentials
@@ -100,7 +100,13 @@ export default function Login() {
 
     setIsLoading(true);
     try {
-      await login(email, password);
+      const loggedUser = await login(email, password);
+      
+      // Accounts without a confirmed email must confirm it first
+      if (!loggedUser.email_verified) {
+        router.replace('/verify-code?mode=verify');
+        return;
+      }
       
       // Ask to save credentials for biometric login
       if (isBiometricSupported) {
@@ -186,6 +192,7 @@ export default function Login() {
                 placeholderTextColor={colors.text.tertiary}
                 value={email}
                 onChangeText={setEmail}
+                testID="login-email-input"
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoComplete="email"
@@ -200,6 +207,7 @@ export default function Login() {
                 placeholderTextColor={colors.text.tertiary}
                 value={password}
                 onChangeText={setPassword}
+                testID="login-password-input"
                 secureTextEntry
                 autoCapitalize="none"
               />

@@ -25,7 +25,10 @@ from config import (
     EMERGENT_AVAILABLE, logger, MAX_DEVICES_PER_USER,
     REVENUECAT_WEBHOOK_SECRET, REVENUECAT_SECRET_KEY
 )
-from dependencies import get_current_user, security, hash_password, verify_password, create_access_token, PyObjectId
+from dependencies import get_current_user, security, hash_password, verify_password, create_access_token, PyObjectId, resolve_user
+from emailer import send_email, code_email, password_changed_email, new_device_email
+import secrets
+import hmac
 from models.shared import *
 
 try:
@@ -99,6 +102,7 @@ class UserResponse(BaseModel):
     pro_access_override: bool = False  # Override permanente de acesso PRO
     account_deletion_status: str = "ACTIVE"  # Status de exclusão da conta
     deletion_scheduled_for: Optional[str] = None  # Data agendada para exclusão
+    email_verified: bool = False  # E-mail confirmado com código de 6 dígitos
     created_at: datetime
 
 class TokenResponse(BaseModel):
@@ -452,33 +456,9 @@ def create_access_token(data: dict) -> str:
     return encoded_jwt
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
-    try:
-        token = credentials.credentials
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id: str = payload.get("sub")
-        if user_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication credentials"
-            )
-        user = await db.users.find_one({"_id": ObjectId(user_id)})
-        if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User not found"
-            )
-        user["_id"] = str(user["_id"])
-        return user
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token has expired"
-        )
-    except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials"
-        )
+    # Auth routes (/auth/me, devices, profile, code confirmation) stay reachable
+    # before the email is confirmed; every other route requires a confirmed email.
+    return await resolve_user(credentials, require_verified=False)
 
 # ============= AUTH ROUTES =============
 
@@ -498,7 +478,9 @@ async def register(user_data: UserRegister):
         "name": user_data.name,
         "hashed_password": hash_password(user_data.password),
         "created_at": datetime.utcnow(),
-        "registered_devices": []
+        "registered_devices": [],
+        "email_verified": False,
+        "token_version": 0,
     }
     
     # Add first device if provided
@@ -513,8 +495,14 @@ async def register(user_data: UserRegister):
     result = await db.users.insert_one(user_doc)
     user_id = str(result.inserted_id)
     
+    # Send the 6-digit confirmation code (access is blocked until confirmed)
+    try:
+        await _issue_code(user_data.email, "verify", user_data.name)
+    except HTTPException as e:
+        logging.warning(f"Register: confirmation code not sent ({e.detail})")
+    
     # Create access token
-    access_token = create_access_token(data={"sub": user_id})
+    access_token = create_access_token(data={"sub": user_id, "tv": 0})
     
     return TokenResponse(
         access_token=access_token,
@@ -524,6 +512,7 @@ async def register(user_data: UserRegister):
             name=user_data.name,
             role="coach",  # Novos usuários são sempre coach
             pro_access_override=False,  # Novos usuários não têm override
+            email_verified=False,
             created_at=user_doc["created_at"]
         )
     )
@@ -586,8 +575,11 @@ async def login(credentials: UserLogin):
                 {"_id": user["_id"]},
                 {"$push": {"registered_devices": new_device}}
             )
+            # Warn the owner by email when a device not seen before enters the account
+            if registered_devices:
+                asyncio.create_task(_notify_new_device(user, new_device))
     
-    access_token = create_access_token(data={"sub": user_id})
+    access_token = create_access_token(data={"sub": user_id, "tv": user.get("token_version", 0)})
     
     # Format deletion_scheduled_for if exists
     deletion_scheduled = user.get("deletion_scheduled_for")
@@ -603,6 +595,7 @@ async def login(credentials: UserLogin):
             pro_access_override=user.get("pro_access_override", False),
             account_deletion_status=user.get("account_deletion_status", "ACTIVE"),
             deletion_scheduled_for=deletion_scheduled_str,
+            email_verified=user.get("email_verified") is True,
             created_at=user["created_at"]
         )
     )
@@ -620,6 +613,7 @@ async def get_me(current_user: dict = Depends(get_current_user)):
         pro_access_override=current_user.get("pro_access_override", False),
         account_deletion_status=current_user.get("account_deletion_status", "ACTIVE"),
         deletion_scheduled_for=deletion_scheduled_str,
+        email_verified=current_user.get("email_verified") is True,
         created_at=current_user["created_at"]
     )
 
@@ -682,40 +676,172 @@ async def update_profile(request: UpdateProfileRequest, current_user: dict = Dep
         id=str(updated_user["_id"]),
         email=updated_user["email"],
         name=updated_user["name"],
+        email_verified=updated_user.get("email_verified") is True,
         created_at=updated_user["created_at"]
     )
 
-# ============= PASSWORD RECOVERY =============
+# ============= 6-DIGIT EMAIL CODES (CONFIRMATION + PASSWORD RECOVERY) =============
 
-class VerifyEmailRequest(BaseModel):
+CODE_TTL_MINUTES = 15
+CODE_MAX_ATTEMPTS = 5
+CODE_MAX_SENDS_PER_HOUR = 5
+CODE_RESEND_COOLDOWN_SECONDS = 60
+GENERIC_CODE_ERROR = "INVALID_OR_EXPIRED_CODE"
+
+
+def _normalize_email(email: str) -> str:
+    return (email or "").strip()
+
+
+async def _issue_code(email: str, purpose: str, name: Optional[str], background: bool = False) -> None:
+    """Create a single-use 6-digit code (stored only as a hash) and email it.
+    Applies the per-email hourly limit and resend cooldown."""
+    now = datetime.utcnow()
+    recent = await db.email_codes.count_documents({
+        "email": email, "purpose": purpose, "created_at": {"$gte": now - timedelta(hours=1)}
+    })
+    last = await db.email_codes.find_one(
+        {"email": email, "purpose": purpose}, sort=[("created_at", -1)]
+    )
+    if recent >= CODE_MAX_SENDS_PER_HOUR or (
+        last and (now - last["created_at"]).total_seconds() < CODE_RESEND_COOLDOWN_SECONDS
+    ):
+        raise HTTPException(status_code=429, detail="TOO_MANY_REQUESTS")
+
+    # Any earlier code for this email/purpose stops working (marked, never deleted)
+    await db.email_codes.update_many(
+        {"email": email, "purpose": purpose, "used": False},
+        {"$set": {"used": True, "invalidated_at": now}}
+    )
+    code = f"{secrets.randbelow(1_000_000):06d}" if name is not None else None
+    await db.email_codes.insert_one({
+        "email": email,
+        "purpose": purpose,
+        # Unknown emails still get a record so limits behave the same (no account leak)
+        "code_hash": bcrypt.hashpw(code.encode(), bcrypt.gensalt()).decode() if code else None,
+        "attempts": 0,
+        "used": code is None,
+        "created_at": now,
+        "expires_at": now + timedelta(minutes=CODE_TTL_MINUTES),
+    })
+    if code:
+        subject, html = code_email(name, code, purpose)
+        if background:
+            # Same response time and answer whether or not the account exists
+            asyncio.create_task(_safe_send(subject, html, email))
+        else:
+            await send_email(to=[email], subject=subject, html=html)
+
+
+async def _consume_code(email: str, purpose: str, code: str) -> bool:
+    """Validate a code: right value, not expired, not reused, under the attempt limit."""
+    now = datetime.utcnow()
+    doc = await db.email_codes.find_one(
+        {"email": email, "purpose": purpose, "used": False, "code_hash": {"$ne": None}},
+        sort=[("created_at", -1)]
+    )
+    if not doc or doc["expires_at"] < now or doc.get("attempts", 0) >= CODE_MAX_ATTEMPTS:
+        return False
+    code = (code or "").strip()
+    ok = len(code) == 6 and code.isdigit() and bcrypt.checkpw(code.encode(), doc["code_hash"].encode())
+    if not ok:
+        attempts = doc.get("attempts", 0) + 1
+        update = {"$set": {"attempts": attempts}}
+        if attempts >= CODE_MAX_ATTEMPTS:
+            update["$set"]["used"] = True
+            update["$set"]["invalidated_at"] = now
+        await db.email_codes.update_one({"_id": doc["_id"]}, update)
+        return False
+    res = await db.email_codes.update_one(
+        {"_id": doc["_id"], "used": False},
+        {"$set": {"used": True, "used_at": now}}
+    )
+    return res.modified_count == 1
+
+
+async def _safe_send(subject: str, html: str, to: str) -> None:
+    try:
+        await send_email(to=[to], subject=subject, html=html)
+    except Exception as e:
+        logging.warning(f"Notification email not sent: {getattr(e, 'detail', e)}")
+
+
+async def _notify_new_device(user: dict, device: dict) -> None:
+    subject, html = new_device_email(user.get("name", ""), device.get("device_name"), device.get("platform"))
+    await _safe_send(subject, html, user["email"])
+
+
+class CodeRequest(BaseModel):
+    code: str
+
+
+class ForgotPasswordRequest(BaseModel):
     email: EmailStr
+
 
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
+    code: str
     new_password: str
 
-@router.post("/auth/verify-email")
-async def verify_email(request: VerifyEmailRequest):
-    """Check if email exists in the system"""
-    user = await db.users.find_one({"email": request.email})
-    return {"exists": user is not None}
+
+@router.post("/auth/send-verification-code")
+async def send_verification_code(current_user: dict = Depends(get_current_user)):
+    """Send (or resend) the email confirmation code to the logged-in account."""
+    if current_user.get("email_verified") is True:
+        return {"message": "ALREADY_VERIFIED"}
+    await _issue_code(current_user["email"], "verify", current_user.get("name", ""))
+    return {"message": "CODE_SENT"}
+
+
+@router.post("/auth/confirm-email", response_model=UserResponse)
+async def confirm_email(request: CodeRequest, current_user: dict = Depends(get_current_user)):
+    """Confirm the account email with the 6-digit code."""
+    if current_user.get("email_verified") is not True:
+        if not await _consume_code(current_user["email"], "verify", request.code):
+            raise HTTPException(status_code=400, detail=GENERIC_CODE_ERROR)
+        await db.users.update_one(
+            {"_id": ObjectId(current_user["_id"])},
+            {"$set": {"email_verified": True, "email_verified_at": datetime.utcnow()}}
+        )
+    return await get_me({**current_user, "email_verified": True})
+
+
+@router.post("/auth/forgot-password")
+async def forgot_password(request: ForgotPasswordRequest):
+    """Send a password-reset code. Same answer whether or not the email has an account."""
+    email = _normalize_email(request.email)
+    user = await db.users.find_one({"email": email})
+    deleted = user and user.get("account_deletion_status") == AccountDeletionStatus.DELETED.value
+    # Only the app's own per-email limit (applied equally to every email) can surface;
+    # the actual send runs in the background so provider errors never reveal anything.
+    await _issue_code(email, "reset", user.get("name", "") if user and not deleted else None, background=True)
+    return {"message": "IF_ACCOUNT_EXISTS_CODE_SENT"}
+
 
 @router.post("/auth/reset-password")
 async def reset_password(request: ResetPasswordRequest):
-    """Reset user password"""
-    user = await db.users.find_one({"email": request.email})
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Email not found"
-        )
-    
-    # Update password
-    new_hashed_password = hash_password(request.new_password)
-    await db.users.update_one(
-        {"email": request.email},
-        {"$set": {"hashed_password": new_hashed_password}}
-    )
-    
-    return {"message": "Password reset successfully"}
+    """Change the password with a valid reset code. Signs out every device."""
+    email = _normalize_email(request.email)
+    if len(request.new_password or "") < 6:
+        raise HTTPException(status_code=400, detail="PASSWORD_TOO_SHORT")
+    user = await db.users.find_one({"email": email})
+    if not user or not await _consume_code(email, "reset", request.code):
+        raise HTTPException(status_code=400, detail=GENERIC_CODE_ERROR)
 
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "hashed_password": hash_password(request.new_password),
+                # The code proved the person controls this inbox
+                "email_verified": True,
+                "password_changed_at": datetime.utcnow(),
+            },
+            # Every token issued before this moment stops working (all devices)
+            "$inc": {"token_version": 1},
+        }
+    )
+    subject, html = password_changed_email(user.get("name", ""))
+    asyncio.create_task(_safe_send(subject, html, email))
+    return {"message": "Password reset successfully"}
