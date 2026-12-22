@@ -1,0 +1,38 @@
+{
+  "summary": "Regressão final completa do PROMPT 1 (códigos de 6 dígitos) após a correção do B6. Backend: 34/34 testes HTTP+in-process passaram (v2 17/17, v3 10/10, novo arquivo B6 v4 7/7 — o B6a com envio real passou na segunda execução, após a janela de limite do provedor). Frontend: F1-F7 passaram em viewport mobile 390x844. Nenhum arquivo da aplicação foi modificado. Todos os dados de teste foram removidos. Resultado por item: B1 PASS, B2 PASS, B3 PASS, B4 PASS (B4a/B4b/B4c), B5 PASS, B6 PASS (a envio funcionando: HTTP real delivered+label@resend.dev + in-process 'ok'; b envio falhando: HTTP domínio inválido + in-process 422/503/timeout; c provedor com rate-limit: in-process 429 + rate-limit REAL do provedor observado nos logs durante a execução; existente vs inexistente idênticos no 1º 200, 2º e 3º imediatos 429 CODE_RECENTLY_SENT, após cooldown 200 x4, depois 429 TOO_MANY_REQUESTS; script qa_b6_enum_repro.py: ambos 2º = 429 CODE_RECENTLY_SENT), B7 PASS, B8 PASS, B9 PASS (B9a/B9b/B9c), B10 PASS, N1 PASS, N2 PASS, N3 PASS, N4 PASS, N5 PASS, N6 PASS (attempts=5, used=true em reset e confirm), F1 PASS, F2 PASS, F3 PASS, F4 PASS, F5 PASS, F6 PASS, F7 PASS.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": [], "react_native_issues": []},
+  "checks": {
+    "B1": "PASS", "B2": "PASS", "B3": "PASS", "B4": "PASS", "B5": "PASS",
+    "B6": "PASS - identical status+body existing vs unknown for 1st/2nd/3rd/cooldown repeats/hourly limit under send ok, send failing (422/503/timeout + real undeliverable domain), provider rate-limited (in-process 429 + real provider throttle)",
+    "B7": "PASS", "B8": "PASS", "B9": "PASS", "B10": "PASS",
+    "N1": "PASS", "N2": "PASS", "N3": "PASS", "N4": "PASS", "N5": "PASS", "N6": "PASS",
+    "F1": "PASS - admin login -> /athletes Operations Hub with tabs",
+    "F2": "PASS - register -> /verify-code?mode=verify, subtitle 'We sent...' matched DB (send succeeded), wrong code inline red notice on web, 123456 -> /athletes",
+    "F3": "PASS - unverified login -> verify-code",
+    "F4": "PASS - /athletes and /team redirect to verify-code while unverified",
+    "F5": "PASS - forgot -> reset mode, new password changed, alert 'Password changed. All devices were signed out', login with new pwd OK",
+    "F6": "PASS - wrong pwd 'Incorrect email or password', register existing generic message, forgot empty 'Please fill in all fields' (window.alert on web)",
+    "F7": "PASS - weak password message on register (alert) and reset (inline notice)"
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_email_codes_auth_v2.py",
+    "/app/backend/tests/test_email_codes_auth_v3.py",
+    "/app/backend/tests/test_email_codes_b6_v4.py",
+    "/app/backend/tests/qa_b6_enum_repro.py",
+    "/app/test_reports/pytest/pytest_it46_v2.xml",
+    "/app/test_reports/pytest/pytest_it46_v3.xml",
+    "/app/test_reports/pytest/pytest_it46_b6.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "B6 fix verified in _issue_code: with background=True the cooldown lookup counts send_failed records; verify flow (background=False) still ignores them (B4c/N4 unchanged).",
+    "Playbook note (by design, not a bug): email routes don't return an email_id (forgot-password always gives a generic message to avoid account enumeration)."
+  ],
+  "updated_files": ["/app/backend/tests/test_email_codes_b6_v4.py (new test file only)"],
+  "success_rate": {"backend": "100% (34/34)", "frontend": "100% (7/7)"},
+  "seed_data_creation": "Only TEST_ users/code docs on *@lmp-qa-invalid.com and delivered+label@resend.dev; all deleted by id/exact email. Admin untouched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run v2, v3 and b6_v4 in separate pytest invocations (no -n). Provider throttles after ~10 sends/10 min: test_B6_http_send_working skips when the real send was throttled (answers still identical); wait ~4 min and rerun it alone. UI helpers: qa_ui_it45.py setup/cleanup + qa_code_inject.py <email> <purpose> <secs> wait."
+}

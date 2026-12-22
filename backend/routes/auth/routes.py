@@ -722,9 +722,13 @@ async def _issue_code(email: str, purpose: str, name: Optional[str], background:
     recent = await db.email_codes.count_documents({
         "email": email, "purpose": purpose, "created_at": {"$gte": now - timedelta(hours=1)}
     })
-    last = await db.email_codes.find_one(
-        {"email": email, "purpose": purpose, "send_failed": {"$ne": True}}, sort=[("created_at", -1)]
-    )
+    # Password recovery (background send): every request counts for the 1-minute wait,
+    # even failed sends, so the answer is identical with or without an account.
+    # Email confirmation: only codes really sent count, so a failed send can be retried at once.
+    last_filter = {"email": email, "purpose": purpose}
+    if not background:
+        last_filter["send_failed"] = {"$ne": True}
+    last = await db.email_codes.find_one(last_filter, sort=[("created_at", -1)])
     if recent >= CODE_MAX_SENDS_PER_HOUR:
         raise HTTPException(status_code=429, detail="TOO_MANY_REQUESTS")
     if last and (now - last["created_at"]).total_seconds() < CODE_RESEND_COOLDOWN_SECONDS:
