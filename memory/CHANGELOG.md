@@ -466,3 +466,8 @@ Classificação de atividades Jogo/Treino DENTRO do Dashboard, 100% independente
 - Dono aplicou no Railway: RESEND_API_KEY, EMAIL_FROM, JWT_SECRET_KEY nova, REVENUECAT_WEBHOOK_SECRET; webhook criado no RevenueCat com a mesma palavra; código dos Prompts 1-4 no GitHub; deploy Railway Active.
 - Prompt 4 FECHADO quanto à segurança de assinatura. Teste 5 (botões de assinatura na web cobertos pelo paywall) DESCARTADO pelo dono: pendência conhecida sem importância (usuário real usa só o app da App Store).
 - Próximo passo: dono toca em Publicar e escolhe envio iOS/TestFlight (versão 1.1.6, build 116/117 via autoIncrement). Não enviar para revisão.
+
+## Dez/2026 - Build de loja aponta para o Railway
+- frontend/.env: nova linha EXPO_PUBLIC_STORE_BACKEND_URL=Railway (linhas existentes intactas).
+- services/api.ts: API_URL = Railway quando !__DEV__ (build de loja/OTA); preview (dev) continua no servidor de teste. login.tsx usa API_URL no texto de depuração.
+- Prova: export de produção iOS contém API_URL=https://paixao-production.up.railway.app.

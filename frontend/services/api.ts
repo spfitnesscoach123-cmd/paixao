@@ -5,7 +5,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // API URL from environment variable — works for both Emergent deployment and EAS production builds
 // In EAS production: set via eas.json env.EXPO_PUBLIC_BACKEND_URL
 // In Emergent preview: set via frontend/.env
-const API_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
+// Store/production builds (__DEV__ false) always use the owner's production server (Railway);
+// the dev preview keeps using the preview server
+export const API_URL = (!__DEV__ && process.env.EXPO_PUBLIC_STORE_BACKEND_URL) || process.env.EXPO_PUBLIC_BACKEND_URL || '';
 
 console.log('[API Config] EXPO_PUBLIC_BACKEND_URL:', process.env.EXPO_PUBLIC_BACKEND_URL);
 console.log('[API Config] Final API_URL:', API_URL);

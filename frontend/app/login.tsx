@@ -21,12 +21,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as LocalAuthentication from 'expo-local-authentication';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { API_URL } from '../services/api';
 
 const BIOMETRIC_EMAIL_KEY = 'biometric_email';
 const BIOMETRIC_PASSWORD_KEY = 'biometric_password';
 const BIOMETRIC_ENABLED_KEY = 'biometric_enabled';
 
-const DEBUG_BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
+const DEBUG_BACKEND_URL = API_URL;
 
 // Alert.alert does nothing on web: use the browser dialog there
 const showAlert = (title: string, message: string) => {
