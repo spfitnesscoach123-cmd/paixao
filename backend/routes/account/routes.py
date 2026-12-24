@@ -157,64 +157,83 @@ async def delete_revenuecat_subscriber(app_user_id: str):
     # Always continue with database deletion regardless of RevenueCat response
 
 
+# Every collection that stores coach/athlete data, linked to the account by "coach_id".
+# A new collection with user data MUST be added here (a test compares this list with the code).
+COACH_DATA_COLLECTIONS = [
+    "assessments",
+    "athlete_aliases",
+    "athlete_load_metrics",
+    "athlete_peak_values",
+    "body_compositions",
+    "csv_mapping_templates",
+    "dashboard_session_classifications",
+    "gps_data",
+    "jump_assessments",
+    "jump_data",
+    "peak_value_notifications",
+    "periodization_weeks",
+    "vbt_data",
+    "wellness",
+    "wellness_links",
+    "wellness_tokens",
+    # Names used by older versions
+    "gps_sessions",
+    "periodizations",
+    "unresolved_athletes",
+    "vbt_sessions",
+    "wellness_questionnaires",
+]
+
+
 async def execute_permanent_deletion(user_id: str):
     """
     Execute permanent and irreversible deletion of all user data.
+    The user record is changed last: if a step fails, the deletion can be run again.
     """
     user_oid = ObjectId(user_id) if isinstance(user_id, str) else user_id
+    user_id = str(user_oid)
+    owner = {"$in": [user_id, user_oid]}
+    user = await db.users.find_one({"_id": user_oid}) or {}
     
     # STEP 1: Delete subscriber from RevenueCat BEFORE removing from database
     await delete_revenuecat_subscriber(user_id)
     
-    # STEP 2: Delete all user-related data from database
-    # Athletes
-    await db.athletes.delete_many({"coach_id": user_id})
+    # STEP 2: Records linked only through the athletes or the wellness links
+    # (must run while those still exist)
+    athlete_ids = [str(a["_id"]) async for a in db.athletes.find({"coach_id": owner}, {"_id": 1})]
+    token_ids = [t["token_id"] async for t in db.wellness_tokens.find({"coach_id": owner}, {"token_id": 1})
+                 if t.get("token_id")]
+    await db.token_usage.delete_many({
+        "$or": [{"athlete_id": {"$in": athlete_ids}}, {"token_id": {"$in": token_ids}}]
+    })
     
-    # GPS sessions
-    await db.gps_sessions.delete_many({"coach_id": user_id})
+    # STEP 3: All coach and athlete data, then the athletes themselves
+    for name in COACH_DATA_COLLECTIONS:
+        await db[name].delete_many({"coach_id": owner})
+    await db.athletes.delete_many({"coach_id": owner})
     
-    # Jump assessments
-    await db.jump_assessments.delete_many({"coach_id": user_id})
+    # STEP 4: Purchase records and email codes
+    await db.subscriptions.delete_many({"user_id": owner})
+    await db.webhook_events.delete_many({"$or": [{"user_id": user_id}, {"app_user_id": user_id}]})
+    if user.get("email"):
+        await db.email_codes.delete_many({"email": user["email"].strip().lower()})
     
-    # Body compositions
-    await db.body_compositions.delete_many({"coach_id": user_id})
-    
-    # Wellness data
-    await db.wellness.delete_many({"coach_id": user_id})
-    
-    # Wellness tokens
-    await db.wellness_tokens.delete_many({"coach_id": user_id})
-    
-    # VBT sessions
-    await db.vbt_sessions.delete_many({"coach_id": user_id})
-    
-    # Periodizations
-    await db.periodizations.delete_many({"coach_id": user_id})
-    
-    # Periodization weeks
-    await db.periodization_weeks.delete_many({"coach_id": user_id})
-    
-    # Subscriptions
-    await db.subscriptions.delete_many({"user_id": user_id})
-    
-    # Aliases
-    await db.athlete_aliases.delete_many({"coach_id": user_id})
-    
-    # Identity resolver data
-    await db.unresolved_athletes.delete_many({"coach_id": user_id})
-    
-    # Finally, mark user as DELETED (keeping minimal record for audit)
-    await db.users.update_one(
+    # STEP 5: Replace the user record with one that has no personal data.
+    # The email is released (the person can sign up again) and open sessions stop working.
+    await db.users.replace_one(
         {"_id": user_oid},
-        {"$set": {
-            "account_deletion_status": AccountDeletionStatus.DELETED.value,
-            "deleted_at": datetime.utcnow(),
-            # Clear personal data
+        {
+            "email": f"deleted-{user_id}@deleted.invalid",
             "name": "[DELETED]",
             "hashed_password": "",
             "registered_devices": [],
-            "pro_access_override": False
-        }}
+            "email_verified": False,
+            "pro_access_override": False,
+            "token_version": user.get("token_version", 0) + 1,
+            "account_deletion_status": AccountDeletionStatus.DELETED.value,
+            "created_at": user.get("created_at"),
+            "deleted_at": datetime.utcnow(),
+        }
     )
 
 

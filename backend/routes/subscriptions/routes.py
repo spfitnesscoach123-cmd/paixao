@@ -331,7 +331,9 @@ async def _find_webhook_user_id(event: RevenueCatEventData) -> Optional[str]:
     ("$RCAnonymousID:..."), which are not linked to any account."""
     for candidate in [event.app_user_id, event.original_app_user_id, *(event.aliases or [])]:
         if candidate and ObjectId.is_valid(candidate):
-            if await db.users.find_one({"_id": ObjectId(candidate)}, {"_id": 1}):
+            if await db.users.find_one(
+                {"_id": ObjectId(candidate), "account_deletion_status": {"$ne": "DELETED"}}, {"_id": 1}
+            ):
                 return candidate
     return None
 
