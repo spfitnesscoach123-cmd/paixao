@@ -1,6 +1,6 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, ValidationError
 from enum import Enum
-from fastapi import APIRouter, HTTPException, Depends, status, File, UploadFile, Form, Header, Query
+from fastapi import APIRouter, HTTPException, Depends, status, File, UploadFile, Form, Header, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import HTMLResponse, JSONResponse
 from bson import ObjectId
@@ -117,7 +117,7 @@ async def get_current_subscription(
         trial_end_str = trial_end.strftime("%Y-%m-%d")
         
         # Check if trial expired
-        if days_remaining == 0 and status == "trial":
+        if datetime.utcnow() > trial_end and status == "trial":
             await db.subscriptions.update_one(
                 {"_id": subscription.get("_id")},
                 {"$set": {"status": "expired"}}
@@ -278,26 +278,32 @@ async def android_asset_links():
 REVENUECAT_WEBHOOK_SECRET = os.environ.get('REVENUECAT_WEBHOOK_SECRET', '')
 
 class RevenueCatEventData(BaseModel):
-    """RevenueCat webhook event data"""
+    """RevenueCat webhook event. In the official format everything, including
+    "type" and "id", is inside "event"; unknown fields are ignored.
+    app_user_id is optional because some events (e.g. TRANSFER) do not send it."""
+    id: str
+    type: str
+    app_user_id: Optional[str] = None
+    original_app_user_id: Optional[str] = None
+    aliases: Optional[List[str]] = None
     event_timestamp_ms: Optional[int] = None
     product_id: Optional[str] = None
+    new_product_id: Optional[str] = None
+    period_type: Optional[str] = None  # TRIAL, INTRO, NORMAL, PROMOTIONAL, PREPAID
     purchased_at_ms: Optional[int] = None
     expiration_at_ms: Optional[int] = None
     environment: Optional[str] = None  # SANDBOX or PRODUCTION
     entitlement_ids: Optional[List[str]] = None
-    app_user_id: str
-    original_app_user_id: Optional[str] = None
     currency: Optional[str] = None
     price: Optional[float] = None
     cancel_reason: Optional[str] = None
+    expiration_reason: Optional[str] = None
     store: Optional[str] = None  # APP_STORE, PLAY_STORE
 
 class RevenueCatWebhookPayload(BaseModel):
-    """RevenueCat webhook payload"""
+    """RevenueCat webhook payload: only "event" and "api_version" at the top level"""
     event: RevenueCatEventData
-    api_version: str
-    type: str  # Event type: INITIAL_PURCHASE, RENEWAL, CANCELLATION, etc.
-    id: str  # Unique event ID
+    api_version: Optional[str] = None
 
 async def verify_revenuecat_webhook(authorization: Optional[str]) -> bool:
     """Verify webhook authenticity using the authorization header.
@@ -314,240 +320,232 @@ async def verify_revenuecat_webhook(authorization: Optional[str]) -> bool:
         provided = provided[7:].strip()
     return hmac.compare_digest(provided.encode(), secret.encode())
 
+def _utc_from_ms(ms: Optional[int]) -> Optional[datetime]:
+    """RevenueCat sends milliseconds; the database stores naive UTC datetimes."""
+    if ms is None:
+        return None
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).replace(tzinfo=None)
+
+async def _find_webhook_user_id(event: RevenueCatEventData) -> Optional[str]:
+    """App account that owns the purchase, or None for anonymous purchases
+    ("$RCAnonymousID:..."), which are not linked to any account."""
+    for candidate in [event.app_user_id, event.original_app_user_id, *(event.aliases or [])]:
+        if candidate and ObjectId.is_valid(candidate):
+            if await db.users.find_one({"_id": ObjectId(candidate)}, {"_id": 1}):
+                return candidate
+    return None
+
 @router.post("/webhooks/revenuecat")
 async def handle_revenuecat_webhook(
-    payload: RevenueCatWebhookPayload,
+    request: Request,
     authorization: Optional[str] = Header(None)
 ):
     """
     Handle RevenueCat webhooks for subscription events.
     
     Event types handled:
-    - INITIAL_PURCHASE: First-time subscription
-    - RENEWAL: Subscription renewed
-    - CANCELLATION: User cancelled
-    - EXPIRATION: Subscription expired
+    - INITIAL_PURCHASE / RENEWAL: access granted (status "trial" during the free trial)
+    - CANCELLATION: auto-renew turned off, access kept until the period ends
+    - UNCANCELLATION: auto-renew turned back on
+    - EXPIRATION: access ends
     - BILLING_ISSUE: Payment failed
-    - UNCANCELLATION: User resubscribed
     - PRODUCT_CHANGE: User changed plan
     """
-    # Verify webhook authenticity: always required (no secret configured = everything refused)
+    # Authorization comes first: always required (no secret configured = everything refused)
     if not await verify_revenuecat_webhook(authorization):
         logging.warning("RevenueCat webhook: Invalid or missing authorization, event refused")
         raise HTTPException(status_code=401, detail="Unauthorized")
     
-    event = payload.event
-    event_type = payload.type
-    event_id = payload.id
+    try:
+        event = RevenueCatWebhookPayload.model_validate_json(await request.body()).event
+    except ValidationError as e:
+        fields = [".".join(str(part) for part in err["loc"]) for err in e.errors()]
+        logging.error(f"RevenueCat webhook: unexpected format, fields={fields}")
+        raise HTTPException(status_code=422, detail="Invalid RevenueCat event")
     
-    logging.info(f"RevenueCat webhook received: type={event_type}, user={event.app_user_id}, id={event_id}")
+    logging.info(f"RevenueCat webhook received: type={event.type}, id={event.id}")
     
-    # Check for duplicate events (idempotency)
-    existing_event = await db.webhook_events.find_one({"event_id": event_id})
-    if existing_event:
-        logging.info(f"RevenueCat webhook: Duplicate event {event_id}, skipping")
+    if event.type == "TEST":
+        return {"status": "success", "message": "Test event received"}
+    
+    # Only an event that finished is a duplicate; one that failed before is tried again
+    existing_event = await db.webhook_events.find_one({"event_id": event.id})
+    if existing_event and existing_event.get("processed"):
+        logging.info(f"RevenueCat webhook: Duplicate event {event.id}, skipping")
         return {"status": "duplicate", "message": "Event already processed"}
     
     # Log the event for audit trail
-    await db.webhook_events.insert_one({
-        "event_id": event_id,
-        "event_type": event_type,
-        "app_user_id": event.app_user_id,
-        "product_id": event.product_id,
-        "raw_payload": payload.model_dump(),
-        "processed": False,
-        "received_at": datetime.utcnow()
-    })
+    await db.webhook_events.update_one(
+        {"event_id": event.id},
+        {
+            "$set": {
+                "event_type": event.type,
+                "app_user_id": event.app_user_id,
+                "product_id": event.product_id,
+                "raw_payload": event.model_dump(),
+                "processed": False,
+            },
+            "$setOnInsert": {"received_at": datetime.utcnow()},
+        },
+        upsert=True
+    )
     
     try:
-        # Find user by app_user_id (this should match your user's _id)
-        user = await db.users.find_one({"_id": ObjectId(event.app_user_id)})
-        if not user:
-            # Try to find by email or other identifier
-            logging.warning(f"RevenueCat webhook: User not found for app_user_id={event.app_user_id}")
-            # Still process the event, user might register later
+        user_id = await _find_webhook_user_id(event)
+        if user_id is None:
+            # Kept for the record, but no subscription is created without a known account
+            logging.warning(f"RevenueCat webhook: event {event.id} has no linked account")
+            await db.webhook_events.update_one({"event_id": event.id}, {"$set": {"unlinked": True}})
+            return {"status": "unlinked", "message": "Event stored without a linked account"}
         
-        user_id = event.app_user_id
-        
-        # Process based on event type
-        if event_type == "INITIAL_PURCHASE":
-            await handle_initial_purchase(user_id, event)
-        elif event_type == "RENEWAL":
-            await handle_renewal(user_id, event)
-        elif event_type == "CANCELLATION":
-            await handle_cancellation(user_id, event)
-        elif event_type == "EXPIRATION":
-            await handle_expiration(user_id, event)
-        elif event_type == "BILLING_ISSUE":
-            await handle_billing_issue(user_id, event)
-        elif event_type == "UNCANCELLATION":
-            await handle_uncancellation(user_id, event)
-        elif event_type == "PRODUCT_CHANGE":
-            await handle_product_change(user_id, event)
-        elif event_type == "SUBSCRIBER_ALIAS":
-            # User IDs were merged in RevenueCat
-            logging.info(f"RevenueCat webhook: Subscriber alias event for {user_id}")
+        handler = REVENUECAT_EVENT_HANDLERS.get(event.type)
+        if handler:
+            await handler(user_id, event)
         else:
-            logging.info(f"RevenueCat webhook: Unhandled event type {event_type}")
+            logging.info(f"RevenueCat webhook: Unhandled event type {event.type}")
         
-        # Mark event as processed
         await db.webhook_events.update_one(
-            {"event_id": event_id},
-            {"$set": {"processed": True, "processed_at": datetime.utcnow()}}
+            {"event_id": event.id},
+            {
+                "$set": {"processed": True, "processed_at": datetime.utcnow(), "user_id": user_id},
+                "$unset": {"error": "", "unlinked": ""},
+            }
         )
         
-        return {"status": "success", "message": f"Event {event_type} processed"}
+        return {"status": "success", "message": f"Event {event.type} processed"}
         
     except Exception as e:
         logging.error(f"RevenueCat webhook error: {str(e)}")
         await db.webhook_events.update_one(
-            {"event_id": event_id},
+            {"event_id": event.id},
             {"$set": {"processed": False, "error": str(e)}}
         )
         raise HTTPException(status_code=500, detail="Internal server error")
 
-async def handle_initial_purchase(user_id: str, event: RevenueCatEventData):
-    """Handle initial purchase event from RevenueCat"""
-    expires_at = None
-    if event.expiration_at_ms:
-        expires_at = datetime.fromtimestamp(event.expiration_at_ms / 1000)
-    
-    purchased_at = datetime.utcnow()
-    if event.purchased_at_ms:
-        purchased_at = datetime.fromtimestamp(event.purchased_at_ms / 1000)
-    
-    subscription_data = {
-        "user_id": user_id,
-        "plan": "pro",
-        "status": "active",
-        "source": "revenuecat",
-        "store": event.store,
-        "product_id": event.product_id,
-        "entitlement_ids": event.entitlement_ids,
-        "environment": event.environment,
-        "currency": event.currency,
-        "price": event.price,
-        "start_date": purchased_at,
-        "current_period_end": expires_at,
-        "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
-    }
-    
-    # Upsert subscription
-    await db.subscriptions.update_one(
-        {"user_id": user_id, "source": "revenuecat"},
-        {"$set": subscription_data},
-        upsert=True
-    )
-    
-    logging.info(f"RevenueCat: Initial purchase recorded for user {user_id}")
+async def _newer_period_exists(user_id: str, event: RevenueCatEventData) -> bool:
+    """True when the account already has a period that ends after the one in this event
+    (events can arrive late or out of order)."""
+    ends_at = _utc_from_ms(event.expiration_at_ms)
+    if ends_at is None:
+        return False
+    current = await db.subscriptions.find_one({"user_id": user_id, "source": "revenuecat"})
+    current_end = (current or {}).get("current_period_end")
+    # 1s tolerance: the database keeps milliseconds only
+    return bool(current_end and current_end > ends_at + timedelta(seconds=1))
 
-async def handle_renewal(user_id: str, event: RevenueCatEventData):
-    """Handle subscription renewal event"""
-    expires_at = None
-    if event.expiration_at_ms:
-        expires_at = datetime.fromtimestamp(event.expiration_at_ms / 1000)
+async def handle_purchase(user_id: str, event: RevenueCatEventData):
+    """First purchase or renewal: grants access until the end of the period"""
+    if await _newer_period_exists(user_id, event):
+        logging.info(f"RevenueCat: older {event.type} ignored for user {user_id}")
+        return
+    
+    now = datetime.utcnow()
+    is_trial = (event.period_type or "").upper() == "TRIAL"
+    expires_at = _utc_from_ms(event.expiration_at_ms)
+    update = {
+        "$set": {
+            "plan": "pro",
+            "status": "trial" if is_trial else "active",
+            "period_type": event.period_type,
+            "trial_end_date": expires_at if is_trial else None,
+            "current_period_end": expires_at,
+            "auto_renew": True,
+            "cancel_reason": None,
+            "cancelled_at": None,
+            "billing_issue": False,
+            "store": event.store,
+            "product_id": event.product_id,
+            "entitlement_ids": event.entitlement_ids,
+            "environment": event.environment,
+            "currency": event.currency,
+            "price": event.price,
+            "updated_at": now,
+        },
+        "$setOnInsert": {
+            "start_date": _utc_from_ms(event.purchased_at_ms) or now,
+            "created_at": now,
+        },
+    }
+    if event.type == "RENEWAL":
+        update["$inc"] = {"renewal_count": 1}
     
     await db.subscriptions.update_one(
-        {"user_id": user_id, "source": "revenuecat"},
-        {
-            "$set": {
-                "status": "active",
-                "current_period_end": expires_at,
-                "cancel_reason": None,
-                "updated_at": datetime.utcnow()
-            },
-            "$inc": {"renewal_count": 1}
-        }
+        {"user_id": user_id, "source": "revenuecat"}, update, upsert=True
     )
-    
-    logging.info(f"RevenueCat: Subscription renewed for user {user_id}")
+    logging.info(f"RevenueCat: {event.type} recorded for user {user_id}")
 
 async def handle_cancellation(user_id: str, event: RevenueCatEventData):
-    """Handle cancellation event"""
+    """Auto-renew turned off. Access is kept: only EXPIRATION ends it"""
+    now = datetime.utcnow()
     await db.subscriptions.update_one(
         {"user_id": user_id, "source": "revenuecat"},
-        {
-            "$set": {
-                "status": "cancelled",
-                "cancel_reason": event.cancel_reason,
-                "cancelled_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
-            }
-        }
+        {"$set": {
+            "auto_renew": False,
+            "cancel_reason": event.cancel_reason,
+            "cancelled_at": now,
+            "updated_at": now,
+        }}
     )
-    
-    logging.info(f"RevenueCat: Subscription cancelled for user {user_id}, reason: {event.cancel_reason}")
+    logging.info(f"RevenueCat: Auto-renew off for user {user_id}, reason: {event.cancel_reason}")
+
+async def handle_uncancellation(user_id: str, event: RevenueCatEventData):
+    """Auto-renew turned back on before the period ended"""
+    await db.subscriptions.update_one(
+        {"user_id": user_id, "source": "revenuecat"},
+        {"$set": {
+            "auto_renew": True,
+            "cancel_reason": None,
+            "cancelled_at": None,
+            "updated_at": datetime.utcnow(),
+        }}
+    )
+    logging.info(f"RevenueCat: Auto-renew on for user {user_id}")
 
 async def handle_expiration(user_id: str, event: RevenueCatEventData):
-    """Handle subscription expiration event"""
+    """The paid or trial period ended: access ends"""
+    if await _newer_period_exists(user_id, event):
+        logging.info(f"RevenueCat: older EXPIRATION ignored for user {user_id}")
+        return
     await db.subscriptions.update_one(
         {"user_id": user_id, "source": "revenuecat"},
-        {
-            "$set": {
-                "status": "expired",
-                "updated_at": datetime.utcnow()
-            }
-        }
+        {"$set": {
+            "status": "expired",
+            "auto_renew": False,
+            "expiration_reason": event.expiration_reason,
+            "updated_at": datetime.utcnow(),
+        }}
     )
-    
     logging.info(f"RevenueCat: Subscription expired for user {user_id}")
 
 async def handle_billing_issue(user_id: str, event: RevenueCatEventData):
     """Handle billing issue event"""
+    now = datetime.utcnow()
     await db.subscriptions.update_one(
         {"user_id": user_id, "source": "revenuecat"},
-        {
-            "$set": {
-                "billing_issue": True,
-                "billing_issue_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
-            }
-        }
+        {"$set": {"billing_issue": True, "billing_issue_at": now, "updated_at": now}}
     )
-    
     logging.warning(f"RevenueCat: Billing issue for user {user_id}")
 
-async def handle_uncancellation(user_id: str, event: RevenueCatEventData):
-    """Handle uncancellation (user resubscribed)"""
-    expires_at = None
-    if event.expiration_at_ms:
-        expires_at = datetime.fromtimestamp(event.expiration_at_ms / 1000)
-    
-    await db.subscriptions.update_one(
-        {"user_id": user_id, "source": "revenuecat"},
-        {
-            "$set": {
-                "status": "active",
-                "current_period_end": expires_at,
-                "cancel_reason": None,
-                "cancelled_at": None,
-                "billing_issue": False,
-                "updated_at": datetime.utcnow()
-            }
-        }
-    )
-    
-    logging.info(f"RevenueCat: Subscription reactivated for user {user_id}")
-
 async def handle_product_change(user_id: str, event: RevenueCatEventData):
-    """Handle product change event (user changed plan)"""
-    expires_at = None
-    if event.expiration_at_ms:
-        expires_at = datetime.fromtimestamp(event.expiration_at_ms / 1000)
-    
+    """User asked to change plan. The new period arrives in its own purchase or renewal event"""
     await db.subscriptions.update_one(
         {"user_id": user_id, "source": "revenuecat"},
-        {
-            "$set": {
-                "product_id": event.product_id,
-                "current_period_end": expires_at,
-                "updated_at": datetime.utcnow()
-            }
-        }
+        {"$set": {
+            "pending_product_id": event.new_product_id or event.product_id,
+            "updated_at": datetime.utcnow(),
+        }}
     )
-    
-    logging.info(f"RevenueCat: Product changed for user {user_id} to {event.product_id}")
+    logging.info(f"RevenueCat: Product change requested by user {user_id}")
+
+REVENUECAT_EVENT_HANDLERS = {
+    "INITIAL_PURCHASE": handle_purchase,
+    "RENEWAL": handle_purchase,
+    "CANCELLATION": handle_cancellation,
+    "UNCANCELLATION": handle_uncancellation,
+    "EXPIRATION": handle_expiration,
+    "BILLING_ISSUE": handle_billing_issue,
+    "PRODUCT_CHANGE": handle_product_change,
+}
 
 @router.get("/subscription/revenuecat-status/{app_user_id}")
 async def get_revenuecat_subscription_status(
@@ -580,7 +578,7 @@ async def get_revenuecat_subscription_status(
         is_expired = subscription["current_period_end"] < datetime.utcnow()
     
     return {
-        "is_active": subscription.get("status") == "active" and not is_expired,
+        "is_active": subscription.get("status") in ("active", "trial") and not is_expired,
         "status": subscription.get("status", "unknown"),
         "product_id": subscription.get("product_id"),
         "store": subscription.get("store"),

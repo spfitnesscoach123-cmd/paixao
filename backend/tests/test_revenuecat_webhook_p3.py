@@ -74,8 +74,9 @@ def _event(uid, etype="INITIAL_PURCHASE", eid=None):
     eid = eid or f"TEST_P3_{uuid.uuid4().hex}"
     EVENT_IDS.append(eid)
     now = int(time.time() * 1000)
-    return {"api_version": "1.0", "type": etype, "id": eid,
-            "event": {"app_user_id": uid, "original_app_user_id": uid, "product_id": "TEST_p3_pro_monthly",
+    # Official format: "type" and "id" go inside "event"
+    return {"api_version": "1.0",
+            "event": {"type": etype, "id": eid, "app_user_id": uid, "original_app_user_id": uid, "product_id": "TEST_p3_pro_monthly",
                       "environment": "SANDBOX", "store": "APP_STORE", "entitlement_ids": ["pro"],
                       "currency": "BRL", "price": 1.0, "event_timestamp_ms": now, "purchased_at_ms": now,
                       "expiration_at_ms": now + 30 * 24 * 3600 * 1000}}
@@ -143,7 +144,7 @@ def test_T1a_bearer_secret_accepted():
     assert r.json().get("status") == "success"
     subs = _rc_subs(uid)
     assert len(subs) == 1 and subs[0]["status"] == "active" and subs[0]["plan"] == "pro"
-    evs = list(db.webhook_events.find({"event_id": ev["id"]}))
+    evs = list(db.webhook_events.find({"event_id": ev["event"]["id"]}))
     assert len(evs) == 1 and evs[0]["processed"] is True
     cur = requests.get(f"{API}/subscription/current", headers=H(tok))
     assert cur.status_code == 200, cur.text
@@ -218,7 +219,7 @@ def test_T4_duplicate_event_idempotent():
     r = _post(LOCAL, st["event"], f"Bearer {SECRET}")
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "duplicate", "message": "Event already processed"}
-    assert db.webhook_events.count_documents({"event_id": st["event"]["id"]}) == 1
+    assert db.webhook_events.count_documents({"event_id": st["event"]["event"]["id"]}) == 1
     subs = _rc_subs(st["uid"])
     assert len(subs) == 1 and subs[0]["updated_at"] == st["updated_at"]
     # same id again without "Bearer " prefix -> also duplicate
