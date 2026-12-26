@@ -9,6 +9,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any, Tuple
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import UpdateOne
 
 from .load_metrics import (
     TRACKED_METRICS,
@@ -164,6 +165,11 @@ class RollingLoadEngine:
             "date": date
         }).to_list(100)
 
+        return self._sum_gps_records(gps_records)
+
+    @staticmethod
+    def _sum_gps_records(gps_records: List[Dict[str, Any]]) -> Dict[str, float]:
+        """Sum one athlete-day of GPS records (no database access)."""
         totals = {
             "distance": 0.0,
             "hsr": 0.0,
@@ -265,7 +271,14 @@ class RollingLoadEngine:
         """
         # Get last 6 days of metrics (+ today = 7 days)
         recent = await self.get_recent_metrics(athlete_id, days=6)
-        
+        return self._weekly_from_recent(recent, current_load)
+
+    def _weekly_from_recent(
+        self,
+        recent: List[Dict[str, Any]],
+        current_load: float
+    ) -> Dict[str, float]:
+        """Weekly metrics from already loaded documents (newest first)."""
         # Build load array (oldest to newest)
         daily_loads = []
         for m in reversed(recent):
@@ -287,6 +300,80 @@ class RollingLoadEngine:
         daily_loads = daily_loads[-MONOTONY_WINDOW:]
         
         return self.spike_detector.calculate_weekly_metrics(daily_loads)
+    
+    def _build_metrics(
+        self,
+        athlete_id: str,
+        coach_id: str,
+        date: str,
+        loads: Dict[str, float],
+        previous: Optional[Dict[str, Any]],
+        recent: List[Dict[str, Any]]
+    ) -> AthleteLoadMetrics:
+        """Calculate one athlete-day from already loaded data (no database access)."""
+        is_first_day = previous is None
+        
+        # Calculate metrics for each tracked metric
+        distance_values = self.calculate_metric_values(
+            "distance", loads.get("distance", 0), previous, is_first_day
+        )
+        hsr_values = self.calculate_metric_values(
+            "hsr", loads.get("hsr", 0), previous, is_first_day
+        )
+        sprint_values = self.calculate_metric_values(
+            "sprint_distance", loads.get("sprint_distance", 0), previous, is_first_day
+        )
+        acc_dec_values = self.calculate_metric_values(
+            "acc_dec_load", loads.get("acc_dec_load", 0), previous, is_first_day
+        )
+        hid_values = self.calculate_metric_values(
+            "high_intensity_distance", loads.get("high_intensity_distance", 0), previous, is_first_day
+        )
+        sprints_count_values = self.calculate_metric_values(
+            "number_of_sprints", loads.get("number_of_sprints", 0), previous, is_first_day
+        )
+        
+        # Weekly metrics (using distance as primary)
+        weekly = self._weekly_from_recent(recent, loads.get("distance", 0))
+        
+        # Detect spikes across all metrics
+        spike_metrics = []
+        worst_spike = SpikeStatus.NONE
+        
+        for metric_name, values in [
+            ("distance", distance_values),
+            ("hsr", hsr_values),
+            ("sprint_distance", sprint_values),
+            ("acc_dec_load", acc_dec_values),
+            ("high_intensity_distance", hid_values),
+            ("number_of_sprints", sprints_count_values),
+        ]:
+            has_spike, status = self.spike_detector.detect_spike_from_acwr(values.acwr)
+            if has_spike:
+                spike_metrics.append(metric_name)
+                if status.value > worst_spike.value:
+                    worst_spike = status
+        
+        # Build complete metrics document
+        metrics = AthleteLoadMetrics(
+            athlete_id=athlete_id,
+            coach_id=coach_id,
+            date=date,
+            distance=distance_values,
+            hsr=hsr_values,
+            sprint_distance=sprint_values,
+            acc_dec_load=acc_dec_values,
+            high_intensity_distance=hid_values,
+            number_of_sprints=sprints_count_values,
+            monotony=weekly["monotony"],
+            strain=weekly["strain"],
+            weekly_load=weekly["weekly_load"],
+            has_spike=len(spike_metrics) > 0,
+            spike_metrics=spike_metrics,
+            spike_status=worst_spike,
+            updated_at=datetime.utcnow()
+        )
+        return metrics
     
     async def update_athlete_metrics(
         self,
@@ -318,69 +405,9 @@ class RollingLoadEngine:
             
             # Get previous day's metrics
             previous = await self.get_previous_metrics(athlete_id, date)
-            is_first_day = previous is None
-            
-            # Calculate metrics for each tracked metric
-            distance_values = self.calculate_metric_values(
-                "distance", loads.get("distance", 0), previous, is_first_day
-            )
-            hsr_values = self.calculate_metric_values(
-                "hsr", loads.get("hsr", 0), previous, is_first_day
-            )
-            sprint_values = self.calculate_metric_values(
-                "sprint_distance", loads.get("sprint_distance", 0), previous, is_first_day
-            )
-            acc_dec_values = self.calculate_metric_values(
-                "acc_dec_load", loads.get("acc_dec_load", 0), previous, is_first_day
-            )
-            hid_values = self.calculate_metric_values(
-                "high_intensity_distance", loads.get("high_intensity_distance", 0), previous, is_first_day
-            )
-            sprints_count_values = self.calculate_metric_values(
-                "number_of_sprints", loads.get("number_of_sprints", 0), previous, is_first_day
-            )
-            
-            # Calculate weekly metrics (using distance as primary)
-            weekly = await self.calculate_weekly_metrics(
-                athlete_id, date, loads.get("distance", 0)
-            )
-            
-            # Detect spikes across all metrics
-            spike_metrics = []
-            worst_spike = SpikeStatus.NONE
-            
-            for metric_name, values in [
-                ("distance", distance_values),
-                ("hsr", hsr_values),
-                ("sprint_distance", sprint_values),
-                ("acc_dec_load", acc_dec_values),
-                ("high_intensity_distance", hid_values),
-                ("number_of_sprints", sprints_count_values),
-            ]:
-                has_spike, status = self.spike_detector.detect_spike_from_acwr(values.acwr)
-                if has_spike:
-                    spike_metrics.append(metric_name)
-                    if status.value > worst_spike.value:
-                        worst_spike = status
-            
-            # Build complete metrics document
-            metrics = AthleteLoadMetrics(
-                athlete_id=athlete_id,
-                coach_id=coach_id,
-                date=date,
-                distance=distance_values,
-                hsr=hsr_values,
-                sprint_distance=sprint_values,
-                acc_dec_load=acc_dec_values,
-                high_intensity_distance=hid_values,
-                number_of_sprints=sprints_count_values,
-                monotony=weekly["monotony"],
-                strain=weekly["strain"],
-                weekly_load=weekly["weekly_load"],
-                has_spike=len(spike_metrics) > 0,
-                spike_metrics=spike_metrics,
-                spike_status=worst_spike,
-                updated_at=datetime.utcnow()
+            recent = await self.get_recent_metrics(athlete_id, days=6)
+            metrics = self._build_metrics(
+                athlete_id, coach_id, date, loads, previous, recent
             )
             
             # Upsert to database
@@ -390,7 +417,7 @@ class RollingLoadEngine:
                 upsert=True
             )
             
-            logger.info(f"[LoadEngine] Metrics updated: ACWR(distance)={distance_values.acwr}, monotony={weekly['monotony']}")
+            logger.info(f"[LoadEngine] Metrics updated: ACWR(distance)={metrics.distance.acwr}, monotony={metrics.monotony}")
             
             return LoadEngineResult(
                 success=True,
@@ -427,39 +454,106 @@ class RollingLoadEngine:
         Returns:
             List of results for each date
         """
-        results = []
-        
-        # Get all GPS dates from start_date forward
-        gps_dates = await self.db.gps_data.distinct(
-            "date",
-            {
-                "athlete_id": athlete_id,
-                "coach_id": coach_id,
-                "date": {"$gte": start_date}
-            }
+        by_athlete = await self.recalculate_many_from_date(
+            coach_id, {athlete_id: start_date}
         )
+        return by_athlete.get(athlete_id, [])
+    
+    async def recalculate_many_from_date(
+        self,
+        coach_id: str,
+        start_dates: Dict[str, str]
+    ) -> Dict[str, List[LoadEngineResult]]:
+        """
+        Recalculate several athletes of the same coach, each from its own date.
         
-        # Sort dates
-        gps_dates = sorted(gps_dates)
+        Same day-by-day calculation as update_athlete_metrics, but the database
+        is read once and written once, instead of 4 round trips per athlete-day.
         
-        # Also generate dates between to ensure we have continuous EWMA
-        if gps_dates:
-            start = datetime.strptime(start_date, "%Y-%m-%d")
-            end = datetime.strptime(gps_dates[-1], "%Y-%m-%d")
+        Args:
+            coach_id: Coach ID
+            start_dates: athlete_id -> date (YYYY-MM-DD) to recalculate from
             
-            all_dates = []
-            current = start
+        Returns:
+            athlete_id -> list of results, one per date
+        """
+        results: Dict[str, List[LoadEngineResult]] = {aid: [] for aid in start_dates}
+        if not start_dates:
+            return results
+        
+        gps_by_day: Dict[str, Dict[str, list]] = {aid: {} for aid in start_dates}
+        async for record in self.db.gps_data.find({
+            "athlete_id": {"$in": list(start_dates)},
+            "coach_id": coach_id,
+            "date": {"$gte": min(start_dates.values())}
+        }):
+            aid, day = record["athlete_id"], record["date"]
+            if day >= start_dates[aid]:
+                gps_by_day[aid].setdefault(day, []).append(record)
+        
+        # Only the stored fields the calculation reads
+        stored: Dict[str, Dict[str, dict]] = {aid: {} for aid in start_dates}
+        async for doc in self.collection.find(
+            {"athlete_id": {"$in": list(start_dates)}},
+            {field: 1 for field in (
+                "athlete_id", "date", "distance", "distance_load", "hsr",
+                "sprint_distance", "acc_dec_load", "high_intensity_distance",
+                "number_of_sprints"
+            )}
+        ):
+            stored[doc["athlete_id"]][doc["date"]] = doc
+        
+        writes = []
+        written = []
+        for aid, start_date in start_dates.items():
+            if not gps_by_day[aid]:
+                continue
+            history = stored[aid]
+            try:
+                current = datetime.strptime(start_date, "%Y-%m-%d")
+                end = datetime.strptime(max(gps_by_day[aid]), "%Y-%m-%d")
+            except ValueError as e:
+                logger.error(f"[LoadEngine] Invalid date for athlete {aid}: {e}")
+                continue
+            
+            # Every day in between, to keep the EWMA continuous
             while current <= end:
-                all_dates.append(current.strftime("%Y-%m-%d"))
+                date = current.strftime("%Y-%m-%d")
                 current += timedelta(days=1)
-        else:
-            all_dates = []
+                try:
+                    earlier = [d for d in history if d < date]
+                    metrics = self._build_metrics(
+                        aid, coach_id, date,
+                        self._sum_gps_records(gps_by_day[aid].get(date, [])[:100]),
+                        history[max(earlier)] if earlier else None,
+                        [history[d] for d in sorted(history, reverse=True)[:6]],
+                    )
+                    doc = metrics.dict()
+                    writes.append(UpdateOne(
+                        {"athlete_id": aid, "date": date}, {"$set": doc}, upsert=True
+                    ))
+                    history[date] = doc
+                    result = LoadEngineResult(
+                        success=True, athlete_id=aid, date=date, metrics=metrics
+                    )
+                    written.append(result)
+                except Exception as e:
+                    logger.error(f"[LoadEngine] Error updating metrics: {e}")
+                    result = LoadEngineResult(
+                        success=False, athlete_id=aid, date=date, error=str(e)
+                    )
+                results[aid].append(result)
         
-        # Recalculate for each date
-        for date in all_dates:
-            result = await self.update_athlete_metrics(athlete_id, coach_id, date)
-            results.append(result)
+        if writes:
+            try:
+                await self.collection.bulk_write(writes, ordered=False)
+            except Exception as e:
+                logger.error(f"[LoadEngine] Error saving metrics: {e}")
+                for result in written:
+                    result.success = False
+                    result.error = str(e)
         
+        logger.info(f"[LoadEngine] Recalculated {len(writes)} athlete-days")
         return results
     
     async def get_latest_metrics(

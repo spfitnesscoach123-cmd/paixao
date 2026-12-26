@@ -206,36 +206,28 @@ async def get_team_dashboard(
     # OPTIMIZED: BULK LOAD ALL DATA BEFORE PROCESSING (5-6 queries total)
     # ============================================================
     
-    # Query 1: GPS data - limited to 90 days max
-    all_gps_data = await db.gps_data.find({
-        "coach_id": user_id,
-        "date": {"$gte": ninety_days_ago_str}
-    }).to_list(5000)
-    
-    # Query 2: Wellness data - last 7 days per athlete is enough
-    all_wellness_data = await db.wellness.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(1000)
-    
-    # Query 3: Jump assessments
-    all_jump_assessments = await db.jump_assessments.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500)
-    
-    # Query 4: Legacy assessments (strength)
-    all_assessments = await db.assessments.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500)
-    
-    # Query 5: Body compositions
-    all_body_compositions = await db.body_compositions.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(200)
-    
-    # Query 6: EWMA load metrics (latest per athlete from load_engine)
-    all_load_metrics = await db.athlete_load_metrics.find(
-        {"coach_id": user_id}
-    ).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(5000)
+    # Independent reads: sent together, so the wait is one database trip, not one each
+    (all_gps_data, all_wellness_data, all_jump_assessments, all_assessments, all_body_compositions, all_load_metrics) = await asyncio.gather(
+        db.gps_data.find({
+            "coach_id": user_id,
+            "date": {"$gte": ninety_days_ago_str}
+        }).to_list(5000),
+        db.wellness.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(1000),
+        db.jump_assessments.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500),
+        db.assessments.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500),
+        db.body_compositions.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(200),
+        db.athlete_load_metrics.find(
+            {"coach_id": user_id}
+        ).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(5000),
+    )
     
     # Index load metrics by athlete_id (keep only latest per athlete)
     load_metrics_by_athlete: Dict[str, dict] = {}
@@ -820,10 +812,22 @@ async def get_team_table(
     athlete_ids = [str(a["_id"]) for a in athletes]
     
     # Bulk queries
-    all_gps = await db.gps_data.find({
-        "coach_id": user_id,
-        "date": {"$gte": filter_start_str}
-    }).to_list(5000)
+    # Independent reads: sent together, so the wait is one database trip, not one each
+    (all_gps, all_jumps, all_body, all_wellness) = await asyncio.gather(
+        db.gps_data.find({
+            "coach_id": user_id,
+            "date": {"$gte": filter_start_str}
+        }).to_list(5000),
+        db.jump_assessments.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500),
+        db.body_compositions.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(200),
+        db.wellness.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500),
+    )
 
     # ── Team-Dashboard-only operational filters (additive, GPS-only) ──
     # Applied AFTER the date-window query, BEFORE existing dedup heuristic.
@@ -837,18 +841,6 @@ async def get_team_table(
                 pn_norm = period_name.strip()
                 if pn_norm:
                     all_gps = [r for r in all_gps if (r.get("period_name") or "").strip() == pn_norm]
-    
-    all_jumps = await db.jump_assessments.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500)
-    
-    all_body = await db.body_compositions.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(200)
-    
-    all_wellness = await db.wellness.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500)
     
     # Index by athlete
     gps_by_athlete: Dict[str, list] = {}
@@ -1377,16 +1369,30 @@ async def get_dashboard_overview(
         target_ids = [aid for aid, a in athlete_map.items() if a.get("position", "") == position]
     
     # ============ BULK DATA LOAD (same as team dashboard) ============
-    all_gps = await db.gps_data.find({
-        "coach_id": user_id,
-        "date": {"$gte": ninety_days_ago_str}
-    }).to_list(10000)
+    # Independent reads: sent together, so the wait is one database trip, not one each
+    (all_gps, all_load_metrics, all_wellness, all_jumps, all_vbt, all_body_comp) = await asyncio.gather(
+        db.gps_data.find({
+            "coach_id": user_id,
+            "date": {"$gte": ninety_days_ago_str}
+        }).to_list(10000),
+        db.athlete_load_metrics.find(
+            {"coach_id": user_id}
+        ).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(5000),
+        db.wellness.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(2000),
+        db.jump_assessments.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500),
+        db.vbt_data.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500),
+        db.body_compositions.find({
+            "coach_id": user_id
+        }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(200),
+    )
     
     # EWMA load metrics from RollingLoadEngine (same source as Team Dashboard)
-    all_load_metrics = await db.athlete_load_metrics.find(
-        {"coach_id": user_id}
-    ).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(5000)
-    
     # Index: latest per athlete + full history per athlete
     load_metrics_latest: dict = {}
     load_metrics_history: dict = {}
@@ -1399,22 +1405,6 @@ async def get_dashboard_overview(
         if aid not in load_metrics_history:
             load_metrics_history[aid] = []
         load_metrics_history[aid].append(m)
-    
-    all_wellness = await db.wellness.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(2000)
-    
-    all_jumps = await db.jump_assessments.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500)
-    
-    all_vbt = await db.vbt_data.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(500)
-    
-    all_body_comp = await db.body_compositions.find({
-        "coach_id": user_id
-    }).sort([("date", -1), ("created_at", -1), ("_id", -1)]).to_list(200)
     
     # ============ INDEX BY ATHLETE ============
     gps_by_athlete: Dict[str, List[dict]] = {}

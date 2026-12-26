@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, File, UploadFile,
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import HTMLResponse, JSONResponse
 from bson import ObjectId
+from pymongo.errors import BulkWriteError
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 import os
@@ -169,6 +170,10 @@ async def csv_import_mapped(
     created_athletes = []
     errors_list = []
     imported_by_athlete = {}
+    # Collected here and saved in one go: one database trip instead of one per row
+    new_athletes = []
+    gps_docs = []
+    gps_owner = []
 
     for athlete_name, recs in by_athlete.items():
         # Resolve athlete ID
@@ -184,14 +189,15 @@ async def csv_import_mapped(
         if not athlete_id and create_missing:
             # Auto-create athlete (preserves existing behavior)
             new_athlete = {
+                "_id": ObjectId(),
                 "name": athlete_name,
                 "coach_id": current_user["_id"],
                 "birth_date": "2000-01-01",
                 "position": "Não especificado",
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
-            result = await db.athletes.insert_one(new_athlete)
-            athlete_id = str(result.inserted_id)
+            new_athletes.append(new_athlete)
+            athlete_id = str(new_athlete["_id"])
             existing[athlete_name.lower().strip()] = athlete_id
             created_athletes.append(athlete_name)
 
@@ -237,11 +243,29 @@ async def csv_import_mapped(
                         if period_value.lower() == session_total_period_key
                         else "period"
                     )
-                await db.gps_data.insert_one(gps_doc)
-                success_count += 1
-                imported_by_athlete[athlete_name] = imported_by_athlete.get(athlete_name, 0) + 1
+                gps_docs.append(gps_doc)
+                gps_owner.append(athlete_name)
             except Exception as e:
                 errors_list.append(f"Error importing {athlete_name}: {str(e)}")
+
+    if new_athletes:
+        await db.athletes.insert_many(new_athletes)
+
+    failed_rows = {}
+    if gps_docs:
+        try:
+            await db.gps_data.insert_many(gps_docs, ordered=False)
+        except BulkWriteError as e:
+            # Rows are independent: the others were saved, report only these
+            failed_rows = {w["index"]: w.get("errmsg", "") for w in e.details.get("writeErrors", [])}
+            if not failed_rows:
+                raise
+    for i, athlete_name in enumerate(gps_owner):
+        if i in failed_rows:
+            errors_list.append(f"Error importing {athlete_name}: {failed_rows[i]}")
+            continue
+        success_count += 1
+        imported_by_athlete[athlete_name] = imported_by_athlete.get(athlete_name, 0) + 1
 
     # Build earliest_date per athlete from imported records
     earliest_date_by_athlete: Dict[str, str] = {}
@@ -255,16 +279,13 @@ async def csv_import_mapped(
                 earliest_date_by_athlete[aid] = rec_date
 
     # Trigger recalculation from earliest_date for each affected athlete
-    coach_id_str = str(current_user["_id"])
-    for aid, earliest_date in earliest_date_by_athlete.items():
-        try:
-            await load_engine.recalculate_from_date(
-                athlete_id=aid,
-                coach_id=coach_id_str,
-                start_date=earliest_date
-            )
-        except Exception as e:
-            logging.error(f"[RC5] Recalculation failed for athlete {aid}: {e}")
+    try:
+        await load_engine.recalculate_many_from_date(
+            coach_id=str(current_user["_id"]),
+            start_dates=earliest_date_by_athlete
+        )
+    except Exception as e:
+        logging.error(f"[RC5] Recalculation failed after CSV import: {e}")
 
     return {
         "success": True,
