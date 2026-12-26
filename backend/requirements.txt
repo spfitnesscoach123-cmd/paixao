@@ -17,6 +17,7 @@ idna==3.11
 Levenshtein==0.27.3
 motor==3.3.1
 passlib==1.7.4
+pillow==13.0.0
 pyasn1==0.6.3
 pycparser==3.0
 pydantic==2.12.5

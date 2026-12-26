@@ -35,6 +35,7 @@ except ImportError:
     UserMessage = None
 
 from identity_resolver import IdentityResolver, normalize_for_comparison
+from utils.athlete_photo import shrink_photo
 
 router = APIRouter(tags=["Athletes"])
 
@@ -49,6 +50,7 @@ async def create_athlete(
         coach_id=current_user["_id"],
         **athlete_data.model_dump()
     )
+    athlete.photo_base64 = await asyncio.to_thread(shrink_photo, athlete.photo_base64)
     
     result = await db.athletes.insert_one(athlete.model_dump(by_alias=True, exclude=["id"]))
     athlete.id = str(result.inserted_id)
@@ -91,6 +93,8 @@ async def update_athlete(
     
     # Update only provided fields
     update_data = {k: v for k, v in athlete_data.model_dump().items() if v is not None}
+    if "photo_base64" in update_data:
+        update_data["photo_base64"] = await asyncio.to_thread(shrink_photo, update_data["photo_base64"])
     update_data["updated_at"] = datetime.utcnow()
     
     await db.athletes.update_one(
